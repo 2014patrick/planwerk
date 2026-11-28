@@ -35,12 +35,9 @@ npm run dist       # portable .exe in release/
 
 ## Neue Version veröffentlichen
 
-1. Version in `package.json` erhöhen (z. B. `1.0.1`) und `release-notes.md` anpassen
-2. Commit, dann Tag setzen und pushen:
-   ```bash
-   git tag v1.0.1 && git push origin main --tags
-   ```
-3. GitHub Actions baut die .exe, führt die Tests aus, signiert `latest.json` und erstellt das Release.
+1. Version in `package.json` erhöhen (z. B. `1.0.2`) und `release-notes.md` anpassen
+2. Auf `main` pushen
+3. GitHub Actions erkennt die neue Version, baut die .exe, führt die Tests aus, signiert `latest.json` und erstellt das Release `v1.0.2` (Tag wird automatisch gesetzt).
 4. Alle installierten Planwerk-Apps finden das Update innerhalb von 6 Stunden, prüfen die Signatur und installieren es beim nächsten Beenden.
 
 **Einmalig nötig:** Repository-Secret `UPDATE_SIGNING_KEY` mit dem Inhalt der privaten Schlüsseldatei
