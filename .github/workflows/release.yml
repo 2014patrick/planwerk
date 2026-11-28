@@ -1,0 +1,56 @@
+name: Release
+
+# Neue Version veröffentlichen:
+#   1. Version in package.json erhöhen (z. B. 1.0.1)
+#   2. Commit + Tag «v1.0.1» pushen
+# → Windows-Build, Tests, Signatur, GitHub-Release. Alle Planwerk-Installationen
+#   laden das Update danach automatisch und prüfen die Signatur.
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Version prüfen
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          PKG=$(node -p "require('./package.json').version")
+          if [ "$TAG" != "$PKG" ]; then
+            echo "::error::Tag v$TAG passt nicht zur Version in package.json ($PKG)"
+            exit 1
+          fi
+
+      - run: npm ci
+
+      - name: Tests
+        run: npm test
+
+      - name: Portable .exe bauen
+        run: npm run dist
+
+      - name: Update signieren
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: node scripts/sign-release.js
+
+      - name: GitHub-Release erstellen
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Planwerk ${{ github.ref_name }}
+          body_path: release-notes.md
+          files: |
+            release/Planwerk-*-portable.exe
+            release/latest.json

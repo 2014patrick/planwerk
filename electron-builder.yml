@@ -1,0 +1,44 @@
+appId: ch.sphere-interactive.planwerk
+productName: Planwerk
+copyright: © 2026 Sphere Interactive
+directories:
+  output: release
+  buildResources: build
+files:
+  - electron/**
+  - dist/renderer/**
+  - build/icon.png
+  - package.json
+  - "!**/*.map"
+asar: true
+electronLanguages:
+  - de
+  - en-US
+compression: normal
+
+# Härtung des Electron-Binarys (wird beim Build fest eingebrannt)
+electronFuses:
+  runAsNode: false
+  enableCookieEncryption: true
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true
+  grantFileProtocolExtraPrivileges: false
+
+win:
+  target:
+    - target: portable
+      arch: [x64]
+  icon: build/icon.ico
+  legalTrademarks: Sphere Interactive
+  # Kein Code-Signing-Zertifikat vorhanden: nur Signatur überspringen,
+  # Icon und Versionsinfos werden trotzdem gesetzt.
+  signExecutable: false
+
+portable:
+  artifactName: Planwerk-${version}-portable.${ext}
+  # Fester Entpack-Ordner → die Windows-Firewall-Freigabe bleibt über Updates erhalten.
+  unpackDirName: Planwerk
+  splashImage: build/splash.bmp
+  requestExecutionLevel: user
