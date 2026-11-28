@@ -31,14 +31,29 @@ const UPDATE_KEY = require('./update-key');
 app.setAppUserModelId(config.APP_ID);
 const PORTABLE_DIR = process.env.PORTABLE_EXECUTABLE_DIR || null;
 const PORTABLE_FILE = process.env.PORTABLE_EXECUTABLE_FILE || null;
-{
-  // Portabler Datenordner: existiert neben der .exe ein Ordner
-  // «Planwerk-Daten», werden die Daten dort gespeichert (z. B. USB-Stick).
-  const local = PORTABLE_DIR && path.join(PORTABLE_DIR, 'Planwerk-Daten');
-  const dir = local && fs.existsSync(local) ? local : path.join(app.getPath('appData'), 'Planwerk');
-  app.setPath('userData', dir);
-}
-const DATA_DIR = path.join(app.getPath('userData'), 'data');
+app.setPath('userData', path.join(app.getPath('appData'), 'Planwerk'));
+const APPDATA_DATA_DIR = path.join(app.getPath('userData'), 'data');
+/**
+ * Speicherort der (verschlüsselten) Daten.
+ * Standard: %APPDATA%\Planwerk\data
+ * Portabel: Existiert neben der .exe ein Ordner «Planwerk-Daten», liegen die
+ * Daten dort – pro PC und Windows-Konto in einem eigenen Unterordner. So kann
+ * der Ordner per Synology Drive/OneDrive synchronisiert werden, ohne dass sich
+ * mehrere PCs in die Quere kommen. Browser-Caches bleiben immer in %APPDATA%.
+ */
+const DATA_DIR = (() => {
+  const base = PORTABLE_DIR && path.join(PORTABLE_DIR, 'Planwerk-Daten');
+  if (!base || !fs.existsSync(base)) return APPDATA_DATA_DIR;
+  const device = `${os.hostname()}-${os.userInfo().username}`.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 80);
+  const dir = path.join(base, device);
+  try {
+    // Bisherige Daten aus %APPDATA% einmalig übernehmen (Original bleibt als Sicherung).
+    if (!fs.existsSync(path.join(dir, 'workspace.sbx')) && fs.existsSync(path.join(APPDATA_DATA_DIR, 'workspace.sbx'))) {
+      fs.cpSync(APPDATA_DATA_DIR, dir, { recursive: true, errorOnExist: false });
+    }
+  } catch { /* dann eben frisch beginnen */ }
+  return dir;
+})();
 const RENDERER_DIR = path.join(__dirname, '..', 'dist', 'renderer');
 const ICON_PATH = path.join(__dirname, '..', 'build', 'icon.png');
 
@@ -455,8 +470,8 @@ function registerIpc() {
     version: app.getVersion(),
     portable: !!PORTABLE_FILE,
     exePath: PORTABLE_FILE,
-    dataDir: app.getPath('userData'),
-    portableData: !!(PORTABLE_DIR && app.getPath('userData').startsWith(PORTABLE_DIR)),
+    dataDir: DATA_DIR,
+    portableData: !!(PORTABLE_DIR && DATA_DIR.startsWith(PORTABLE_DIR)),
     keyProtected: keyInfo.protected,
     platform: process.platform,
     repo: config.UPDATE_REPO,

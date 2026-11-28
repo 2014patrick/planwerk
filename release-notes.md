@@ -1,7 +1,5 @@
-Planwerk 1.0.0 – die erste Version
+Planwerk 1.0.1
 
-- Boards (Kanban mit Drag & Drop), Aufgabenlisten (Heute, Demnächst, Eingang, Prioritäten, Wiederholungen) und Notizen (Notizbücher, Rich-Text, Bilder, Tags) in einer App
-- Schnell-Erfassung mit Erkennung von Datum, Uhrzeit, Priorität, #Projekt und @Label
-- Host-Modus: Team im lokalen Netz einladen – TLS 1.3, Einmal-Codes, Bestätigung am Host, Rollen und Freigaben
-- Alle Daten verschlüsselt (AES-256-GCM), tägliche Sicherungskopien, passwortgeschützter Export
-- Automatische, signierte Updates über GitHub
+- Portabler Datenordner: Liegt neben der .exe ein Ordner «Planwerk-Daten», speichert Planwerk dort – pro PC und Windows-Konto in einem eigenen Unterordner. Damit lässt sich der Ordner gefahrlos mit Synology Drive oder OneDrive synchronisieren.
+- Bestehende Daten werden beim ersten Start automatisch übernommen.
+- Browser-Zwischenspeicher bleiben im Benutzerprofil und landen nicht mehr im synchronisierten Ordner.

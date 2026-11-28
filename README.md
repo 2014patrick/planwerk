@@ -58,5 +58,5 @@ Dauerhafte Lösung später: Microsoft Artifact Signing (für Firmen in der Schwe
 ## Daten
 
 - Standard: `%APPDATA%\Planwerk\data`
-- Portabel: Ordner `Planwerk-Daten` neben die .exe legen → Daten liegen dort.
+- Portabel: Ordner `Planwerk-Daten` neben die .exe legen → verschlüsselte Daten liegen dort, pro PC/Windows-Konto in einem eigenen Unterordner (sync-sicher für Synology Drive/OneDrive). Vorhandene Daten werden beim ersten Start übernommen.
 - Firewall: Beim ersten Aktivieren des Host-Modus fragt Windows nach – «Private Netzwerke» erlauben. Standard-Port 47800.
