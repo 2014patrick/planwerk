@@ -1,0 +1,41 @@
+name: Tests
+
+# Schnelle Prüfung bei jedem Push: nur Linux, ca. 1 Minute.
+# Windows-Build und -Tests laufen erst im Release-Workflow vor dem Veröffentlichen
+# oder von Hand über «Run workflow» im Release-Workflow.
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+  pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # Die Tests brauchen kein Electron-Binary – spart Download und Zeit.
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Tests (Modell, Netzwerk/Sicherheit, Updater)
+        run: npm test
+      - name: Oberfläche bauen
+        run: npm run build:ui

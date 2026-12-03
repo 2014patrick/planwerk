@@ -37,8 +37,12 @@ npm run dist       # portable .exe in release/
 
 1. Version in `package.json` erhöhen (z. B. `1.0.2`) und `release-notes.md` anpassen
 2. Auf `main` pushen
-3. GitHub Actions erkennt die neue Version, baut die .exe, führt die Tests aus, signiert `latest.json` und erstellt das Release `v1.0.2` (Tag wird automatisch gesetzt).
+3. Ein kurzer Linux-Job prüft, ob es die Version schon gibt. Wenn nicht, baut ein Windows-Job die .exe, führt alle Tests aus, signiert `latest.json` und erstellt das Release `v1.0.2` (Tag wird automatisch gesetzt).
 4. Alle installierten Planwerk-Apps finden das Update innerhalb von 6 Stunden, prüfen die Signatur und installieren es beim nächsten Beenden.
+
+**GitHub Actions sparsam:** Bei jedem Push laufen nur die schnellen Linux-Tests (`ci.yml`, ca. 1 Minute; Änderungen an `.md`/`docs` lösen nichts aus).
+Windows läuft nur bei einer neuen Version oder von Hand (*Actions → Release → Run workflow*, ohne Häkchen «Veröffentlichen» = nur Test und Build).
+Es werden keine Artefakte hochgeladen – die .exe geht direkt ins Release.
 
 **Einmalig nötig:** Repository-Secret `UPDATE_SIGNING_KEY` mit dem Inhalt der privaten Schlüsseldatei
 (`planwerk-update-signing-key.pem`) anlegen: *Settings → Secrets and variables → Actions → New repository secret*.

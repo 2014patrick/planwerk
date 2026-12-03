@@ -2,77 +2,106 @@ name: Release
 
 # Neue Version veröffentlichen:
 #   Version in package.json erhöhen (z. B. 1.0.2), release-notes.md anpassen,
-#   auf main pushen. Gibt es für diese Version noch kein Release, wird gebaut,
-#   getestet, signiert und als GitHub-Release «vX.Y.Z» veröffentlicht.
-#   Alle Planwerk-Installationen laden das Update danach automatisch und prüfen
-#   die Signatur.
+#   auf main pushen. Ein kurzer Linux-Job prüft, ob es für diese Version schon
+#   ein Release gibt. Nur wenn nicht, startet der Windows-Job: Tests, Build,
+#   Signatur und GitHub-Release «vX.Y.Z». Alle Planwerk-Installationen laden das
+#   Update danach automatisch und prüfen die Signatur.
+#
+# Windows-Test ohne Veröffentlichung: Actions → Release → «Run workflow»,
+# Häkchen «Veröffentlichen» entfernen.
 on:
   push:
     branches: [main]
     paths:
       - package.json
-      - release-notes.md
       - .github/workflows/release.yml
   workflow_dispatch:
+    inputs:
+      veroeffentlichen:
+        description: 'Neue Version veröffentlichen (aus = nur Windows-Test und -Build)'
+        type: boolean
+        default: true
 
 permissions:
   contents: write
 
+# Ein laufendes Release wird nie abgebrochen (sonst bliebe ein halbes Release
+# zurück) – weitere Läufe warten stattdessen.
 concurrency:
   group: release
   cancel-in-progress: false
 
 jobs:
-  release:
-    runs-on: windows-latest
+  pruefen:
+    name: Version prüfen (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      bauen: ${{ steps.v.outputs.bauen }}
+      veroeffentlichen: ${{ steps.v.outputs.veroeffentlichen }}
     steps:
       - uses: actions/checkout@v4
-
-      - name: Version ermitteln
-        id: v
-        shell: bash
+        with:
+          sparse-checkout: package.json
+          sparse-checkout-cone-mode: false
+      - id: v
         env:
           GH_TOKEN: ${{ github.token }}
+          MANUELL: ${{ github.event_name == 'workflow_dispatch' }}
+          WUNSCH: ${{ inputs.veroeffentlichen }}
         run: |
           V=$(node -p "require('./package.json').version")
           echo "version=$V" >> "$GITHUB_OUTPUT"
-          if gh release view "v$V" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Release v$V existiert bereits – nichts zu tun."
-            echo "exists=true" >> "$GITHUB_OUTPUT"
+          if gh release view "v$V" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then VORHANDEN=true; else VORHANDEN=false; fi
+          if [ "$MANUELL" = "true" ] && [ "$WUNSCH" != "true" ]; then
+            echo "Manueller Windows-Test ohne Veröffentlichung."
+            echo "bauen=true" >> "$GITHUB_OUTPUT"; echo "veroeffentlichen=false" >> "$GITHUB_OUTPUT"
+          elif [ "$VORHANDEN" = "true" ]; then
+            echo "Release v$V existiert bereits – kein Windows-Lauf nötig."
+            echo "bauen=false" >> "$GITHUB_OUTPUT"; echo "veroeffentlichen=false" >> "$GITHUB_OUTPUT"
           else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "Neue Version v$V – wird gebaut und veröffentlicht."
+            echo "bauen=true" >> "$GITHUB_OUTPUT"; echo "veroeffentlichen=true" >> "$GITHUB_OUTPUT"
           fi
 
+  windows:
+    name: Windows-Tests, Build und Veröffentlichung
+    needs: pruefen
+    if: needs.pruefen.outputs.bauen == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
       - uses: actions/setup-node@v4
-        if: steps.v.outputs.exists == 'false'
         with:
           node-version: 22
           cache: npm
 
-      - if: steps.v.outputs.exists == 'false'
-        run: npm ci
+      - run: npm ci
 
+      # Sicherheit: Vor jedem Veröffentlichen laufen alle Tests auch unter Windows.
       - name: Tests
-        if: steps.v.outputs.exists == 'false'
         run: npm test
 
       - name: Portable .exe bauen
-        if: steps.v.outputs.exists == 'false'
         run: npm run dist
 
       - name: Update signieren
-        if: steps.v.outputs.exists == 'false'
+        if: needs.pruefen.outputs.veroeffentlichen == 'true'
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: node scripts/sign-release.js
 
+      # Direkt ins Release – kein zusätzliches Artefakt.
       - name: GitHub-Release erstellen
-        if: steps.v.outputs.exists == 'false'
+        if: needs.pruefen.outputs.veroeffentlichen == 'true'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v${{ steps.v.outputs.version }}
+          tag_name: v${{ needs.pruefen.outputs.version }}
           target_commitish: ${{ github.sha }}
-          name: Planwerk ${{ steps.v.outputs.version }}
+          name: Planwerk ${{ needs.pruefen.outputs.version }}
           body_path: release-notes.md
           make_latest: true
           files: |
