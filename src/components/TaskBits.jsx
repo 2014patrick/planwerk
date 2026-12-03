@@ -1,8 +1,9 @@
 import { useMemo, useRef, useState } from 'react';
-import { CheckSquare, MessageSquare, AlignLeft, Flag, Calendar, Tag, Hash, GripVertical, Repeat, Inbox } from 'lucide-react';
+import { CheckSquare, MessageSquare, AlignLeft, Flag, Calendar, Tag, Hash, GripVertical, Repeat, Inbox, Paperclip, Timer, Mail } from 'lucide-react';
 import { useApp } from '../store.jsx';
 import { Avatar, TaskCheck, DueBadge, DuePopover, PriorityPopover, LabelPopover, usePop } from './ui.jsx';
-import { COLORS, PRIORITY, parseQuickAdd, sortedProjects, inboxOf, formatDue, memberMap, REPEAT_LABELS, cls } from '../util.js';
+import { COLORS, PRIORITY, parseQuickAdd, sortedProjects, inboxOf, formatDue, memberMap, REPEAT_LABELS, cls, blobUrl, formatMinutes } from '../util.js';
+import { uploadFile } from '../files.js';
 
 export function useTaskActions() {
   const { op, toast } = useApp();
@@ -16,8 +17,10 @@ export function useTaskActions() {
 }
 
 function Meta({ task, project, showProject, view, compact }) {
+  const { orbitTimes, activeWs } = useApp();
   const members = memberMap(view);
   const doneItems = task.checklist.filter((c) => c.done).length;
+  const booked = activeWs === 'local' ? orbitTimes[task.id] : undefined;
   return (
     <>
       <DueBadge task={task} />
@@ -29,6 +32,8 @@ function Meta({ task, project, showProject, view, compact }) {
         <span className={cls('badge', doneItems === task.checklist.length && 'done')}><CheckSquare size={13} />{doneItems}/{task.checklist.length}</span>
       )}
       {task.comments.length > 0 && <span className="badge"><MessageSquare size={13} />{task.comments.length}</span>}
+      {task.attachments && task.attachments.length > 0 && <span className="badge" title="Anhänge"><Paperclip size={13} />{task.attachments.length}</span>}
+      {booked > 0 && <span className="badge" title="In Orbit gebucht"><Timer size={13} />{formatMinutes(booked)}</span>}
       {!compact && task.labels.map((lid) => view.labels[lid] && (
         <span key={lid} className="badge" style={{ color: COLORS[view.labels[lid].color] }}><Tag size={12} />{view.labels[lid].name}</span>
       ))}
@@ -48,8 +53,9 @@ function Meta({ task, project, showProject, view, compact }) {
 
 /** Karte im Board (Trello-Stil). */
 export function TaskCard({ task, project, provided, snapshot }) {
-  const { view, setOpenTask, readOnly } = useApp();
+  const { view, setOpenTask, readOnly, activeWs } = useApp();
   const { toggle } = useTaskActions();
+  const coverAtt = task.coverImage && task.attachments ? task.attachments.find((a) => a.id === task.coverImage) : null;
   return (
     <div
       ref={provided.innerRef}
@@ -59,7 +65,8 @@ export function TaskCard({ task, project, provided, snapshot }) {
       onClick={() => setOpenTask({ projectId: project.id, taskId: task.id })}
       style={provided.draggableProps.style}
     >
-      {task.cover && <div className="card-cover" style={{ background: COLORS[task.cover] }} />}
+      {coverAtt && <div className="card-cover-img"><img src={blobUrl(activeWs, coverAtt.blob)} alt="" loading="lazy" draggable={false} /></div>}
+      {!coverAtt && task.cover && <div className="card-cover" style={{ background: COLORS[task.cover] }} />}
       <div className="card-body">
         {task.labels.length > 0 && (
           <div className="card-labels">
@@ -116,10 +123,11 @@ export function TaskRow({ task, project, provided, snapshot, showProject }) {
  * @Label. Wird inline in Listen, in «Heute»/«Demnächst» und als Schnell-
  * Erfassung (Q) verwendet.
  */
-export function TaskComposer({ projectId, sectionId, defaultDue = null, onClose, showProjectPicker = false, compact = false, keepOpen = true }) {
-  const { view, op, toast } = useApp();
-  const [title, setTitle] = useState('');
-  const [desc, setDesc] = useState('');
+export function TaskComposer({ projectId, sectionId, defaultDue = null, onClose, showProjectPicker = false, compact = false, keepOpen = true, initial = null }) {
+  const { view, op, toast, api, activeWs, ui } = useApp();
+  const [title, setTitle] = useState(initial && initial.title ? initial.title : '');
+  const [desc, setDesc] = useState(initial && initial.description ? initial.description : '');
+  const [attach, setAttach] = useState(initial && initial.file ? initial.file : null);
   const [due, setDue] = useState(defaultDue);
   const [time, setTime] = useState(null);
   const [repeat, setRepeat] = useState(null);
@@ -133,7 +141,11 @@ export function TaskComposer({ projectId, sectionId, defaultDue = null, onClose,
   const labelPop = usePop();
 
   const projects = useMemo(() => [inboxOf(view), ...sortedProjects(view)].filter(Boolean).filter((p) => !p.archived), [view]);
-  const parsed = useMemo(() => parseQuickAdd(title, { projects: showProjectPicker ? projects : [], labels: Object.values(view.labels) }), [title, projects, view.labels, showProjectPicker]);
+  // Betreff einer E-Mail nicht umdeuten («… bis Freitag» bleibt im Titel) – Datum setzt man per Knopf.
+  const literal = !!(initial && initial.literal);
+  const parsed = useMemo(() => (literal
+    ? { title: title.replace(/\s+/g, ' ').trim(), due: null, time: null, priority: null, projectId: null, labelIds: [], repeat: null, tokens: [] }
+    : parseQuickAdd(title, { projects: showProjectPicker ? projects : [], labels: Object.values(view.labels) })), [title, projects, view.labels, showProjectPicker, literal]);
 
   const effective = {
     due: parsed.due || due,
@@ -150,7 +162,7 @@ export function TaskComposer({ projectId, sectionId, defaultDue = null, onClose,
     if (!t || busy || !project) return;
     setBusy(true);
     try {
-      await op({
+      const created = await op({
         type: 'task.create',
         projectId: project.id,
         ...(sectionId && project.id === projectId ? { sectionId } : {}),
@@ -162,8 +174,14 @@ export function TaskComposer({ projectId, sectionId, defaultDue = null, onClose,
         repeat: effective.repeat,
         labels: effective.labels,
       });
-      if (showProjectPicker) toast(`Aufgabe zu «${project.title}» hinzugefügt`, 'success');
-      setTitle(''); setDesc(''); setLabelIds([]); setPriority(4); setDue(defaultDue); setTime(null); setRepeat(null);
+      if (attach && created && created.id) {
+        try {
+          const up = await uploadFile(api, activeWs, attach, ui);
+          await op({ type: 'attachment.add', projectId: project.id, taskId: created.id, blob: up.blob, name: up.name, size: up.size, mime: up.mime });
+        } catch (e) { toast(`Anhang: ${e.message}`, 'error'); }
+      }
+      if (showProjectPicker) toast(`Aufgabe zu «${project.inbox ? 'Eingang' : project.title}» hinzugefügt`, 'success');
+      setTitle(''); setDesc(''); setLabelIds([]); setPriority(4); setDue(defaultDue); setTime(null); setRepeat(null); setAttach(null);
       if (!keepOpen) onClose && onClose();
       else inputRef.current && inputRef.current.focus();
     } catch { /* Toast zeigt Fehler */ } finally {
@@ -186,7 +204,13 @@ export function TaskComposer({ projectId, sectionId, defaultDue = null, onClose,
           if (e.key === 'Escape') { e.stopPropagation(); onClose && onClose(); }
         }}
       />
-      {!compact && <input className="c-desc" placeholder="Beschreibung" value={desc} onChange={(e) => setDesc(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && submit()} />}
+      {!compact && (desc.includes('\n')
+        ? <textarea className="c-desc" rows={4} placeholder="Beschreibung" value={desc} onChange={(e) => setDesc(e.target.value)} />
+        : <input className="c-desc" placeholder="Beschreibung" value={desc} onChange={(e) => setDesc(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && submit()} />)}
+      {attach && (
+        <div className="tokens"><span className="chip"><Mail size={12} />{attach.name} wird angehängt
+          <button className="chip-x" title="Nicht anhängen" onClick={() => setAttach(null)}>×</button></span></div>
+      )}
       {parsed.tokens.length > 0 && (
         <div className="tokens">
           {parsed.tokens.map((tk, i) => (

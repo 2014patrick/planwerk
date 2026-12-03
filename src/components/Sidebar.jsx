@@ -1,7 +1,7 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Inbox, CalendarCheck2, CalendarRange, Search, Plus, Settings, Star, ChevronDown, Hash, KanbanSquare, List,
-  BookOpen, NotebookText, Trash2, Server, Download, Link2, Laptop, Tags, Users, Lock,
+  BookOpen, NotebookText, Trash2, Server, Download, Link2, Laptop, Tags, Users, Lock, Archive, Zap, LayoutTemplate, KeyRound,
 } from 'lucide-react';
 import { useApp } from '../store.jsx';
 import { Popover, MenuItem, Avatar, Modal, Swatches, usePop } from './ui.jsx';
@@ -10,7 +10,7 @@ import { COLORS, BACKGROUNDS, ROLE_LABELS, iterTasks, sortedProjects, inboxOf, t
 const STATUS_TEXT = { online: 'Verbunden', connecting: 'Verbinde…', offline: 'Getrennt', error: 'Fehler' };
 
 export default function Sidebar() {
-  const { view, route, setRoute, workspaces, activeWs, setActiveWs, wsMeta, setQuickAdd, setPalette, hostStatus, updateState, readOnly, api } = useApp();
+  const { view, route, setRoute, workspaces, activeWs, setActiveWs, wsMeta, setQuickAdd, setPalette, hostStatus, updateState, readOnly, api, info } = useApp();
   const wsPop = usePop();
   const [newProject, setNewProject] = useState(false);
   const [newNotebook, setNewNotebook] = useState(false);
@@ -30,6 +30,7 @@ export default function Sidebar() {
 
   if (!view) return <aside className="sidebar"><div className="sb-top drag"><Brand /></div></aside>;
   const projects = sortedProjects(view).filter((p) => !p.archived);
+  const archivedCount = sortedProjects(view).filter((p) => p.archived).length;
   const inbox = inboxOf(view);
   const notebooks = Object.values(view.notebooks).sort((a, b) => a.title.localeCompare(b.title, 'de'));
   const noteCount = (nbId) => Object.values(view.notes).filter((n) => n.notebookId === nbId && !n.trashed).length;
@@ -114,6 +115,9 @@ export default function Sidebar() {
             />
           ))}
           {!projects.length && <div className="hint" style={{ padding: '4px 10px' }}>{isLocal ? 'Noch keine Projekte.' : 'Keine freigegebenen Projekte.'}</div>}
+          {archivedCount > 0 && (
+            <NavItem icon={Archive} label="Archiv" active={route.type === 'archive'} onClick={() => setRoute({ type: 'archive' })} count={archivedCount} />
+          )}
         </div>
 
         <div className="sb-section">
@@ -138,6 +142,11 @@ export default function Sidebar() {
       </div>
 
       <div className="sb-bottom">
+        {isLocal && info && info.recovery && !info.recovery.set && (
+          <button className="update-pill warn" onClick={() => setRoute({ type: 'settings', tab: 'security' })}>
+            <KeyRound size={15} /> Wiederherstellungsschlüssel einrichten
+          </button>
+        )}
         {updateState && updateState.status === 'ready' && (
           <button className="update-pill" onClick={() => api.update.install()}>
             <Download size={15} /> Update {updateState.version} bereit – neu starten
@@ -189,23 +198,40 @@ function NavItem({ icon: Icon, label, active, onClick, count, alert, extra }) {
 }
 
 function NewProjectModal({ onClose }) {
-  const { op, setRoute } = useApp();
+  const { op, setRoute, api, view, ui, confirm } = useApp();
   const [title, setTitle] = useState('');
-  const [color, setColor] = useState('gold');
-  const [view, setView] = useState('board');
-  const [background, setBackground] = useState('sphere');
+  const [color, setColor] = useState(null);
+  const [background, setBackground] = useState(null);
+  const [tpl, setTpl] = useState({ kind: 'builtin', key: 'kanban' });
+  const [builtin, setBuiltin] = useState([]);
   const [busy, setBusy] = useState(false);
+  useEffect(() => { api.templates().then((t) => setBuiltin(t.projects)).catch(() => {}); }, [api]);
+  const own = view.templates || [];
+  const groups = useMemo(() => {
+    const g = {};
+    for (const t of builtin) {
+      if (t.group === 'Elektro' && ui.elektro === false) continue;
+      (g[t.group] ||= []).push({ kind: 'builtin', key: t.key, title: t.title, description: t.description, lists: t.lists, tasks: t.tasks, view: t.view });
+    }
+    if (own.length) g['Eigene Vorlagen'] = own.map((t) => ({ kind: 'own', key: t.id, title: t.title, description: `${t.lists.length} Listen · ${t.tasks} Karten`, lists: t.lists, tasks: t.tasks, view: t.view }));
+    return g;
+  }, [builtin, own, ui.elektro]);
+  const selected = Object.values(groups).flat().find((t) => t.kind === tpl.kind && t.key === tpl.key);
   const submit = async () => {
     if (!title.trim() || busy) return;
     setBusy(true);
     try {
-      const r = await op({ type: 'project.create', title: title.trim(), color, view, background });
+      const r = await op({
+        type: 'project.create', title: title.trim(),
+        ...(tpl.kind === 'own' ? { templateId: tpl.key } : { template: tpl.key }),
+        ...(color ? { color } : {}), ...(background ? { background } : {}),
+      });
       setRoute({ type: 'project', id: r.id });
       onClose();
     } catch { setBusy(false); }
   };
   return (
-    <Modal title="Neues Projekt" onClose={onClose} footer={(
+    <Modal title="Neues Projekt" wide onClose={onClose} footer={(
       <>
         <button className="btn ghost" onClick={onClose}>Abbrechen</button>
         <button className="btn primary" onClick={submit} disabled={!title.trim() || busy}>Projekt erstellen</button>
@@ -214,23 +240,47 @@ function NewProjectModal({ onClose }) {
       <div className="modal-body">
         <div className="field">
           <label>Name</label>
-          <input className="input" autoFocus value={title} onChange={(e) => setTitle(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && submit()} placeholder="z. B. Website Kunde Müller" maxLength={120} />
+          <input className="input" autoFocus value={title} onChange={(e) => setTitle(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && submit()} placeholder="z. B. EFH Müller, Oensingen" maxLength={120} />
         </div>
         <div className="field">
-          <label>Ansicht</label>
-          <div className="seg" style={{ alignSelf: 'flex-start' }}>
-            <button className={cls(view === 'board' && 'on')} onClick={() => setView('board')}><KanbanSquare size={14} /> Board (Spalten)</button>
-            <button className={cls(view === 'list' && 'on')} onClick={() => setView('list')}><List size={14} /> Liste (Aufgaben)</button>
-          </div>
-          <span className="hint">{view === 'board' ? 'Startet mit den Spalten «Zu erledigen», «In Arbeit» und «Erledigt».' : 'Klassische Aufgabenliste mit Abschnitten. Die Ansicht kannst du jederzeit wechseln.'}</span>
-        </div>
-        <div className="field"><label>Farbe</label><Swatches value={color} onChange={setColor} /></div>
-        <div className="field">
-          <label>Hintergrund (Board)</label>
-          <div className="swatches">
-            {Object.entries(BACKGROUNDS).map(([k, name]) => (
-              <button key={k} className={cls('swatch', `bg-${k}`, background === k && 'on')} style={{ width: 46, height: 30 }} title={name} onClick={() => setBackground(k)} />
+          <label>Vorlage</label>
+          <div className="tpl-groups">
+            {Object.entries(groups).map(([g, list]) => (
+              <div key={g}>
+                <div className="tpl-group">{g === 'Elektro' ? <Zap size={13} /> : g === 'Eigene Vorlagen' ? <LayoutTemplate size={13} /> : null}{g}</div>
+                <div className="tpl-grid">
+                  {list.map((t) => (
+                    <button key={`${t.kind}-${t.key}`} className={cls('tpl', tpl.kind === t.kind && tpl.key === t.key && 'on')} onClick={() => setTpl({ kind: t.kind, key: t.key })}>
+                      <span className="tpl-ico">{t.view === 'list' ? <List size={16} /> : <KanbanSquare size={16} />}</span>
+                      <b>{t.title}</b>
+                      <span>{t.description}</span>
+                      {t.kind === 'own' && (
+                        <span className="tpl-del" role="button" title="Vorlage löschen" onClick={async (e) => {
+                          e.stopPropagation();
+                          if (await confirm({ title: 'Vorlage löschen?', message: `«${t.title}» wird gelöscht. Bestehende Projekte bleiben unverändert.`, confirmLabel: 'Löschen', danger: true })) {
+                            op({ type: 'template.delete', templateId: t.key }).then(() => setTpl({ kind: 'builtin', key: 'kanban' })).catch(() => {});
+                          }
+                        }}><Trash2 size={13} /></span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              </div>
             ))}
+          </div>
+          {selected && selected.lists && selected.lists.length > 0 && (
+            <span className="hint">Listen: {selected.lists.join(' · ')}{selected.tasks ? ` · ${selected.tasks} vorbereitete Karten` : ''}</span>
+          )}
+        </div>
+        <div className="row" style={{ alignItems: 'flex-start', gap: 24 }}>
+          <div className="field"><label>Farbe</label><Swatches value={color} onChange={setColor} /></div>
+          <div className="field">
+            <label>Hintergrund (Board)</label>
+            <div className="swatches">
+              {Object.entries(BACKGROUNDS).map(([k, name]) => (
+                <button key={k} className={cls('swatch', `bg-${k}`, background === k && 'on')} style={{ width: 46, height: 30 }} title={name} onClick={() => setBackground(k)} />
+              ))}
+            </div>
           </div>
         </div>
       </div>

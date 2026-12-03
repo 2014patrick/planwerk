@@ -142,6 +142,7 @@ export function memberMap(view) {
 
 // ------------------------------------------------- Schnell-Erfassung ----
 const WD_MAP = { sonntag: 0, montag: 1, dienstag: 2, mittwoch: 3, donnerstag: 4, freitag: 5, samstag: 6, so: 0, mo: 1, di: 2, mi: 3, do: 4, fr: 5, sa: 6 };
+const WD_RE = 'montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonntag';
 const norm = (s) => s.toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/\s+/g, '');
 
 /**
@@ -160,6 +161,16 @@ export function parseQuickAdd(text, { projects = [], labels = [] } = {}) {
       if (ok !== false) s = s.replace(m[0], ' ');
     }
   };
+  const weekly = (name) => {
+    const target = WD_MAP[name.toLowerCase()];
+    const delta = (target - parseDate(today).getDay() + 7) % 7;
+    out.repeat = 'weekly';
+    out.due = addDays(today, delta);
+    out.tokens.push({ type: 'repeat', label: `Jeden ${WEEKDAYS[target]}` });
+  };
+  // «jeden Montag» / «montags» → wöchentlich, ab dem nächsten Montag (heute, falls heute Montag ist)
+  take(new RegExp(`\\s(?:jeden|jede|alle)\\s(${WD_RE})e?\\s`, 'i'), (m) => weekly(m[1]));
+  take(new RegExp(`\\s(${WD_RE})s\\s`, 'i'), (m) => weekly(m[1]));
   take(/\s(jeden tag|täglich|taeglich)\s/i, () => { out.repeat = 'daily'; out.due ||= today; out.tokens.push({ type: 'repeat', label: 'Täglich' }); });
   take(/\s(werktags|jeden werktag)\s/i, () => { out.repeat = 'weekdays'; out.due ||= today; out.tokens.push({ type: 'repeat', label: 'Werktags' }); });
   take(/\s(jede woche|wöchentlich|woechentlich)\s/i, () => { out.repeat = 'weekly'; out.due ||= today; out.tokens.push({ type: 'repeat', label: 'Wöchentlich' }); });
@@ -192,8 +203,13 @@ export function parseQuickAdd(text, { projects = [], labels = [] } = {}) {
     if (!m[3] && toDateStr(d) < today) d.setFullYear(y + 1);
     setDue(toDateStr(d));
   });
-  take(/\s(?:um )?([01]?\d|2[0-3])[:.]([0-5]\d)(?: uhr)?(?=\s)/i, (m) => {
+  // Uhrzeit: «14:00» immer; mit Punkt nur «um 14.30» oder «14.30 Uhr» – «3.50 CHF» bleibt ein Betrag.
+  take(/\s(?:um )?([01]?\d|2[0-3]):([0-5]\d)(?: uhr)?(?=\s)/i, (m) => {
     out.time = `${pad(Number(m[1]))}:${m[2]}`;
+    out.due ||= today;
+  });
+  take(/\s(?:um ([01]?\d|2[0-3])\.([0-5]\d)(?: uhr)?|([01]?\d|2[0-3])\.([0-5]\d) uhr)(?=\s)/i, (m) => {
+    out.time = `${pad(Number(m[1] || m[3]))}:${m[2] || m[4]}`;
     out.due ||= today;
   });
   take(/\s(?:um )?([01]?\d|2[0-3]) uhr(?=\s)/i, (m) => {
@@ -221,6 +237,23 @@ export function parseQuickAdd(text, { projects = [], labels = [] } = {}) {
   out.title = s.replace(/\s+/g, ' ').trim();
   return out;
 }
+
+export function formatBytes(n) {
+  if (!Number.isFinite(n)) return '';
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
+export function formatMinutes(min) {
+  if (!min) return '0 min';
+  const h = Math.floor(min / 60);
+  const m = min % 60;
+  return h ? `${h}:${pad(m)} h` : `${m} min`;
+}
+
+export const IMAGE_TYPES = /^image\/(png|jpeg|gif|webp)$/;
+export const blobUrl = (wsId, id) => `app://planwerk/blob/${encodeURIComponent(wsId)}/${id}`;
 
 export function fileToDataUrl(file) {
   return new Promise((resolve, reject) => {

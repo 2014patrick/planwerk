@@ -1,18 +1,22 @@
 import { useEffect, useState } from 'react';
 import {
   User, Users, Link2, ShieldCheck, Download, Info, Server, Copy, Check, Trash2, RefreshCw, Plug, KeyRound, FolderOpen,
-  Upload, Lock, Wifi, Laptop, AlertTriangle, ShieldAlert, Clock, ExternalLink, Pencil, Moon, Sun,
+  Upload, Lock, Wifi, Laptop, AlertTriangle, ShieldAlert, Clock, ExternalLink, Pencil, Moon, Sun, SlidersHorizontal,
+  Power, ImageDown, Zap, Blocks, CalendarDays, Timer, Mail, RotateCcw, CheckCircle2,
 } from 'lucide-react';
 import { useApp } from '../store.jsx';
 import { Avatar, Swatches, Switch, Modal } from './ui.jsx';
 import { ROLE_LABELS, relTime, dateTime, cls } from '../util.js';
 import { Brand } from './Sidebar.jsx';
+import { RecoveryKeySetup, RestoreDialog } from './Recovery.jsx';
 
 const TABS = [
   { id: 'profile', label: 'Profil & Darstellung', icon: User },
+  { id: 'general', label: 'Allgemein', icon: SlidersHorizontal },
   { id: 'team', label: 'Team & Host', icon: Users, localOnly: true },
   { id: 'connect', label: 'Mit Host verbinden', icon: Link2 },
   { id: 'security', label: 'Daten & Sicherheit', icon: ShieldCheck },
+  { id: 'integrations', label: 'Verknüpfungen', icon: Blocks, localOnly: true },
   { id: 'updates', label: 'Updates', icon: Download },
   { id: 'about', label: 'Über Planwerk', icon: Info },
 ];
@@ -35,6 +39,8 @@ export default function Settings({ tab = 'profile' }) {
         <div className="drag" style={{ height: 24 }} />
         <div className="settings-inner">
           {current === 'profile' && <ProfileTab />}
+          {current === 'general' && <GeneralTab />}
+          {current === 'integrations' && <IntegrationsTab />}
           {current === 'team' && <TeamTab />}
           {current === 'connect' && <ConnectTab />}
           {current === 'security' && <SecurityTab />}
@@ -263,8 +269,9 @@ function TeamTab() {
 
 // ------------------------------------------------------------ Verbinden ----
 function ConnectTab() {
-  const { api, workspaces, toast, setActiveWs, pairPending, setPairPending, confirm, views } = useApp();
-  const [code, setCode] = useState('');
+  const { api, workspaces, toast, setActiveWs, pairPending, setPairPending, confirm, views, connectCode, setConnectCode } = useApp();
+  const [code, setCode] = useState(connectCode || '');
+  useEffect(() => { if (connectCode) { setCode(connectCode); setConnectCode(''); } }, [connectCode, setConnectCode]);
   const [name, setName] = useState(views.local ? views.local.me.name : '');
   const [busy, setBusy] = useState(false);
   const [edit, setEdit] = useState(null);
@@ -345,7 +352,11 @@ function ConnectTab() {
 
 // ------------------------------------------------------------ Sicherheit ----
 function SecurityTab() {
-  const { api, info, toast } = useApp();
+  const { api, info, toast, refreshInfo } = useApp();
+  const [setup, setSetup] = useState(false);
+  const [restore, setRestore] = useState(false);
+  const [backups, setBackups] = useState(null);
+  useEffect(() => { api.backup.list().then(setBackups).catch(() => setBackups([])); }, [api]);
   const [mode, setMode] = useState(null);
   const [pw, setPw] = useState('');
   const [pw2, setPw2] = useState('');
@@ -365,10 +376,33 @@ function SecurityTab() {
     <>
       <h2>Daten & Sicherheit</h2>
       <div className="hint">Alle Daten bleiben auf diesem PC. Planwerk sendet nichts an fremde Server. Die einzige Ausnahme ist die Update-Prüfung bei GitHub.</div>
+      <div className={cls('panel', info.recovery && !info.recovery.set && 'attention')}>
+        <h3><KeyRound size={17} />Wiederherstellungsschlüssel</h3>
+        {info.recovery && info.recovery.set ? (
+          <div className="setting-row">
+            <div className="sr-text"><b><CheckCircle2 size={14} color="var(--success)" /> Eingerichtet am {dateTime(info.recovery.createdAt)}</b>
+              <span>Damit öffnest du deine Daten und jede automatische Sicherung auch nach einer Neuinstallation von Windows oder auf einem neuen PC.</span></div>
+            <button className="btn" onClick={() => setSetup('renew')}>Neuer Schlüssel…</button>
+          </div>
+        ) : (
+          <div className="setting-row">
+            <div className="sr-text"><b><AlertTriangle size={14} color="var(--gold)" /> Noch nicht eingerichtet</b>
+              <span>Ohne diesen Schlüssel sind deine Daten und Sicherungen nach einer Neuinstallation von Windows oder auf einem anderen PC nicht mehr lesbar.</span></div>
+            <button className="btn primary" onClick={() => setSetup('new')}><KeyRound size={15} />Jetzt einrichten</button>
+          </div>
+        )}
+        <div className="row" style={{ marginTop: 10 }}>
+          <button className="btn" onClick={() => setRestore(true)}><RotateCcw size={15} />Wiederherstellen…</button>
+          <span className="hint">Daten von einem alten PC oder aus einer automatischen Sicherung holen.</span>
+        </div>
+      </div>
+      {setup && <RecoveryKeySetup renew={setup === 'renew'} onCancel={() => setSetup(false)} onDone={() => { setSetup(false); refreshInfo(); }} />}
+      {restore && <RestoreDialog onClose={() => setRestore(false)} />}
       <div className="panel">
         <h3><Lock size={17} />Schutz deiner Daten</h3>
         <ul className="sec-list">
-          <li><ShieldCheck size={15} />Daten verschlüsselt mit AES-256-GCM, inklusive täglicher Sicherungskopien (14 Tage).</li>
+          <li><ShieldCheck size={15} />Daten verschlüsselt mit AES-256-GCM – pro Projekt und Notiz eine eigene Datei, Bilder und Anhänge ebenfalls einzeln verschlüsselt.</li>
+          <li><ShieldCheck size={15} />Tägliche Sicherung des ganzen Stands (14 Tage){backups ? ` – zurzeit ${backups.length}` : ''}. Mit dem Wiederherstellungsschlüssel auf jedem PC lesbar.</li>
           <li><ShieldCheck size={15} />{info.keyProtected ? 'Schlüssel durch Windows (DPAPI) an dein Benutzerkonto gebunden.' : 'Achtung: Kein System-Schlüsselspeicher verfügbar – Schlüssel liegt ungeschützt im Datenordner.'}</li>
           <li><ShieldCheck size={15} />Abgeschottete Oberfläche (Sandbox, strikte Content-Security-Policy, kein Internetzugriff).</li>
           <li><ShieldCheck size={15} />Team-Verbindungen nur mit TLS 1.3, gepinntem Zertifikat, Einmal-Einladung und Bestätigung am Host.</li>
@@ -382,7 +416,7 @@ function SecurityTab() {
       </div>
       <div className="panel">
         <h3><KeyRound size={17} />Verschlüsselte Sicherung</h3>
-        <div className="hint">Für den Umzug auf einen anderen PC oder als zusätzliches Backup. Die Datei ist mit deinem Passwort verschlüsselt (scrypt + AES-256). Ohne Passwort lässt sie sich nicht öffnen.</div>
+        <div className="hint">Eine einzelne Datei mit allem, auch Bildern und Anhängen – für den Umzug oder als zusätzliches Backup. Mit deinem Passwort verschlüsselt (scrypt + AES-256). Ohne Passwort lässt sie sich nicht öffnen.</div>
         <div className="row">
           <button className="btn" onClick={() => setMode('export')}><Upload size={15} />Sicherung exportieren</button>
           <button className="btn" onClick={() => setMode('import')}><Download size={15} />Sicherung wiederherstellen</button>
@@ -415,31 +449,43 @@ function UpdatesTab() {
   const text = {
     idle: 'Noch nicht geprüft', checking: 'Suche nach Updates…', uptodate: 'Planwerk ist aktuell.',
     available: `Version ${u.version} verfügbar.`, downloading: `Lade Version ${u.version} herunter… ${u.progress}%`,
-    ready: `Version ${u.version} ist geprüft und bereit.`, installing: 'Wird installiert…',
+    ready: `Version ${u.version} ist geprüft und bereit – wird beim Beenden oder nächsten Start installiert.`, installing: 'Wird installiert…',
     manual: `Version ${u.version} verfügbar – bitte manuell herunterladen.`, error: `Fehler: ${u.error}`,
   }[u.status];
+  const variantText = { portable: 'Portable Version (.exe)', installed: 'Installierte Version', dev: 'Entwicklungsversion' }[info.variant] || '';
   return (
     <>
       <h2>Updates</h2>
       <div className="hint">Updates kommen von GitHub ({info.repo}) und werden vor der Installation kryptografisch geprüft.</div>
       <div className={cls('status-big', ['uptodate', 'ready'].includes(u.status) && 'on')}>
         <div className="sb-icon">{u.status === 'checking' || u.status === 'downloading' ? <RefreshCw size={22} /> : <Download size={22} />}</div>
-        <div className="sb-text"><b>Planwerk {info.version}</b><span>{text}{u.checkedAt ? ` · geprüft ${relTime(u.checkedAt)}` : ''}</span></div>
+        <div className="sb-text"><b>Planwerk {info.version} <span className="hint" style={{ fontWeight: 400 }}>· {variantText}</span></b><span>{text}{u.checkedAt ? ` · geprüft ${relTime(u.checkedAt)}` : ''}</span></div>
         {u.status === 'ready'
           ? <button className="btn primary" onClick={() => api.update.install()}>Jetzt neu starten</button>
           : <button className="btn" disabled={['checking', 'downloading'].includes(u.status)} onClick={() => api.update.check()}><RefreshCw size={15} />Prüfen</button>}
       </div>
       {u.status === 'downloading' && <div className="progress" style={{ marginBottom: 16 }}><div style={{ width: `${u.progress}%` }} /></div>}
+      {u.installed && <div className="panel"><CheckCircle2 size={15} color="var(--success)" /> Update auf Version {u.installed.version} wurde erfolgreich installiert{u.installed.from ? ` (vorher ${u.installed.from})` : ''}.</div>}
+      {u.failed && u.failed.version === u.version && (
+        <div className="panel attention">
+          <h3><AlertTriangle size={17} />Installation von Version {u.failed.version} hat nicht geklappt</h3>
+          <div className="hint">{u.failed.blocked
+            ? 'Planwerk hat es dreimal versucht und installiert diese Version nicht mehr automatisch. Lade sie bitte von GitHub und ersetze die .exe von Hand (Planwerk vorher beenden).'
+            : `Versuch ${u.failed.attempts} von 3 – Planwerk versucht es beim nächsten Beenden erneut, ohne neu herunterzuladen.`}</div>
+          {u.failed.log && <pre className="log-box">{u.failed.log}</pre>}
+          <button className="btn sm" onClick={() => api.openExternal(u.releaseUrl)}><ExternalLink size={14} />Download-Seite öffnen</button>
+        </div>
+      )}
       {u.notes && ['available', 'ready', 'downloading', 'manual'].includes(u.status) && (
         <div className="panel"><h3>Neu in Version {u.version}</h3><div style={{ whiteSpace: 'pre-wrap', color: 'var(--text-2)' }}>{u.notes}</div></div>
       )}
       <div className="panel">
         <div className="setting-row">
-          <div className="sr-text"><b>Updates automatisch installieren</b><span>Prüft alle 6 Stunden, lädt im Hintergrund und installiert beim nächsten Beenden.</span></div>
+          <div className="sr-text"><b>Updates automatisch installieren</b><span>Prüft alle 6 Stunden und lädt im Hintergrund. Installiert wird beim Beenden – oder, falls der PC mit offenem Planwerk ausgeschaltet wurde, beim nächsten Start.</span></div>
           <Switch checked={ui.autoUpdate !== false} onChange={(v) => setUi({ autoUpdate: v })} />
         </div>
-        {!info.portable && (
-          <div className="hint" style={{ marginTop: 8 }}><AlertTriangle size={13} /> Diese Version läuft nicht als portable .exe – Updates werden nur angezeigt.</div>
+        {info.variant === 'dev' && (
+          <div className="hint" style={{ marginTop: 8 }}><AlertTriangle size={13} /> Diese Version läuft weder als portable .exe noch installiert – Updates werden nur angezeigt.</div>
         )}
         <div className="row" style={{ marginTop: 10 }}>
           <button className="btn ghost sm" onClick={() => api.openExternal(u.releaseUrl)}><ExternalLink size={14} />Versionshinweise auf GitHub</button>
@@ -468,15 +514,143 @@ function AboutTab() {
         <table className="table">
           <tbody>
             {[['Q', 'Schnell-Erfassung einer Aufgabe'], ['Ctrl + K', 'Suchen & springen'], ['Ctrl + Shift + N', 'Neue Notiz'], ['Esc', 'Dialog schliessen'],
-              ['Ctrl + Enter', 'Beschreibung / Kommentar speichern'], ['Ctrl + Klick', 'Link in Notiz öffnen']].map(([k, v]) => (
+              ['Ctrl + Enter', 'Beschreibung / Kommentar speichern'], ['Ctrl + Klick', 'Link in Notiz öffnen'], ['.eml ins Fenster ziehen', 'Aufgabe aus einer E-Mail']].map(([k, v]) => (
               <tr key={k}><td style={{ width: 160 }}><span className="kbd" style={{ fontSize: 12 }}>{k}</span></td><td>{v}</td></tr>
             ))}
           </tbody>
         </table>
         <h3 style={{ marginTop: 16 }}>Schnell-Erfassung verstehen</h3>
-        <div className="hint">«Offerte senden <b>morgen 14:00</b> <b>p1</b> <b>#Kunden</b> <b>@Wichtig</b>» erkennt Datum, Uhrzeit, Priorität, Projekt und Label. Auch: heute, übermorgen, Montag…Sonntag, nächste Woche, in 3 Tagen, 24.12., jeden Tag, werktags, wöchentlich, monatlich.</div>
+        <div className="hint">«Offerte senden <b>morgen 14:00</b> <b>p1</b> <b>#Kunden</b> <b>@Wichtig</b>» erkennt Datum, Uhrzeit, Priorität, Projekt und Label. Auch: heute, übermorgen, Montag…Sonntag, nächste Woche, in 3 Tagen, 24.12., um 14.30, jeden Tag, werktags, jeden Montag, montags, wöchentlich, monatlich. Beträge wie «3.50 CHF» bleiben im Titel.</div>
       </div>
       <div className="hint" style={{ textAlign: 'center' }}>{info.exePath || info.dataDir} · {dateTime(Date.now())}</div>
+    </>
+  );
+}
+
+// ------------------------------------------------------------- Allgemein ----
+function GeneralTab() {
+  const { api, info, ui, setUi, toast, refreshInfo } = useApp();
+  const images = ui.images || { autoCompress: true, maxPx: 2560 };
+  const canAutostart = info && info.variant !== 'dev' && info.platform === 'win32';
+  const system = async (patch) => {
+    try { await api.setSystem(patch); await refreshInfo(); } catch (e) { toast(e.message, 'error'); }
+  };
+  return (
+    <>
+      <h2>Allgemein</h2>
+      <div className="panel">
+        <h3><Power size={17} />Start</h3>
+        <div className="setting-row">
+          <div className="sr-text"><b>Mit Windows starten</b><span>{canAutostart ? 'Planwerk startet bei der Anmeldung automatisch – praktisch als Host fürs Team.' : 'Nur für die installierte oder portable Version unter Windows.'}</span></div>
+          <Switch checked={!!ui.autostart} disabled={!canAutostart} onChange={(v) => system({ autostart: v })} />
+        </div>
+        <div className="setting-row">
+          <div className="sr-text"><b>Im Hintergrund starten</b><span>Beim Autostart nur im Infobereich (unten rechts) – das Fenster öffnet sich per Klick aufs Symbol.</span></div>
+          <Switch checked={ui.autostartHidden !== false} disabled={!canAutostart || !ui.autostart} onChange={(v) => system({ autostartHidden: v })} />
+        </div>
+      </div>
+      <div className="panel">
+        <h3><ImageDown size={17} />Bilder und Fotos</h3>
+        <div className="setting-row">
+          <div className="sr-text"><b>Grosse Bilder automatisch verkleinern</b><span>Gilt für Bilder in Notizen und Fotos als Anhang. Spart viel Platz (Handyfotos oft von 5 MB auf unter 1 MB) und entfernt dabei Metadaten wie den GPS-Standort.</span></div>
+          <Switch checked={images.autoCompress !== false} onChange={(v) => setUi({ images: { ...images, autoCompress: v } })} />
+        </div>
+        <div className="setting-row">
+          <div className="sr-text"><b>Maximale Grösse</b><span>Längste Seite in Pixel. 2560 reicht für Bildschirm und Ausdruck A4.</span></div>
+          <select className="select" style={{ width: 170 }} value={images.maxPx || 2560} disabled={images.autoCompress === false}
+            onChange={(e) => setUi({ images: { ...images, maxPx: Number(e.target.value) } })}>
+            <option value={1600}>1600 px (klein)</option>
+            <option value={1920}>1920 px (Full HD)</option>
+            <option value={2560}>2560 px (empfohlen)</option>
+            <option value={4096}>4096 px (gross)</option>
+          </select>
+        </div>
+      </div>
+      <div className="panel">
+        <h3><Zap size={17} />Vorlagen</h3>
+        <div className="setting-row">
+          <div className="sr-text"><b>Elektro-Vorlagen anzeigen</b><span>Projektvorlagen «Elektroinstallation», «Abnahme & Sicherheitsnachweis», «Service & Störungen» sowie Checklisten wie «Mess- und Prüfprotokoll (NIN)».</span></div>
+          <Switch checked={ui.elektro !== false} onChange={(v) => setUi({ elektro: v })} />
+        </div>
+        <div className="hint">Eigene Vorlagen: Im Projekt über «…» → «Als Vorlage speichern».</div>
+      </div>
+    </>
+  );
+}
+
+// --------------------------------------------------------- Verknüpfungen ----
+function IntegrationsTab() {
+  const { api, toast } = useApp();
+  const [st, setSt] = useState(null);
+  const load = () => api.integrations.status().then(setSt).catch((e) => toast(e.message, 'error'));
+  useEffect(() => { load(); const t = setInterval(load, 15000); return () => clearInterval(t); }, []); // eslint-disable-line
+  if (!st) return null;
+  const run = async (fn) => { try { setSt(await fn()); } catch (e) { toast(e.message, 'error'); } };
+  const copy = async (kind) => { try { await api.integrations.copyCode(kind); toast('Verknüpfungscode kopiert – in der anderen App einfügen', 'success'); } catch (e) { toast(e.message, 'error'); } };
+  const linkInfo = (x, app) => (
+    <div className="hint" style={{ marginTop: 6 }}>
+      {x.lastWrite ? `Zuletzt aktualisiert ${relTime(x.lastWrite.at)} · ${x.lastWrite.count} Einträge` : 'Noch nicht geschrieben'}
+      {' · '}{x.reply ? <span style={{ color: 'var(--success)' }}>{app} hat zuletzt {relTime(Date.parse(x.reply.at) || Date.now())} gelesen</span> : `${app} hat noch nicht gelesen`}
+    </div>
+  );
+  return (
+    <>
+      <h2>Verknüpfungen</h2>
+      <div className="hint">Planwerk arbeitet mit deinen anderen Sphere-Apps auf diesem PC zusammen. Alles bleibt lokal: Planwerk legt verschlüsselte Dateien in einen gemeinsamen Ordner, die nur die verknüpfte App mit ihrem Code lesen kann. Jede Verknüpfung ist einzeln ein- und ausschaltbar.</div>
+
+      <div className="panel">
+        <div className="setting-row">
+          <div className="sr-text"><b><CalendarDays size={15} /> Zenit – Fälligkeiten im Kalender</b>
+            <span>Aufgaben mit Datum erscheinen in Zenit als eigener Kalender «Planwerk» (nur lesen). Ein Klick auf den Termin öffnet die Aufgabe in Planwerk.</span></div>
+          <Switch checked={st.zenit.enabled} onChange={(v) => run(() => (v ? api.integrations.enable('zenit', { onlyMine: st.zenit.onlyMine }) : api.integrations.disable('zenit')))} />
+        </div>
+        {st.zenit.enabled && (
+          <>
+            <div className="setting-row">
+              <div className="sr-text"><b>Nur meine Aufgaben</b><span>Nur Aufgaben, die dir oder niemandem zugewiesen sind.</span></div>
+              <Switch checked={st.zenit.onlyMine} onChange={(v) => run(() => api.integrations.enable('zenit', { onlyMine: v }))} />
+            </div>
+            <div className="row">
+              <button className="btn" onClick={() => copy('zenit')}><Copy size={15} />Verknüpfungscode kopieren</button>
+              <button className="btn ghost sm" onClick={() => run(() => api.integrations.renew('zenit'))}>Neuer Code</button>
+              <span className="hint">In Zenit: Konten → Planwerk → Code einfügen.</span>
+            </div>
+            {linkInfo(st.zenit, 'Zenit')}
+          </>
+        )}
+      </div>
+
+      <div className="panel">
+        <div className="setting-row">
+          <div className="sr-text"><b><Timer size={15} /> Orbit – Zeit auf Aufgaben buchen</b>
+            <span>Projekte und offene Aufgaben stehen in Orbit beim Stempeln zur Auswahl. Die gebuchte Zeit erscheint danach in Planwerk auf der Karte.</span></div>
+          <Switch checked={st.orbit.enabled} onChange={(v) => run(() => (v ? api.integrations.enable('orbit') : api.integrations.disable('orbit')))} />
+        </div>
+        {st.orbit.enabled && (
+          <>
+            <div className="row">
+              <button className="btn" onClick={() => copy('orbit')}><Copy size={15} />Verknüpfungscode kopieren</button>
+              <button className="btn ghost sm" onClick={() => run(() => api.integrations.renew('orbit'))}>Neuer Code</button>
+              <span className="hint">In Orbit: Einstellungen → Planwerk → Code einfügen.</span>
+            </div>
+            {linkInfo(st.orbit, 'Orbit')}
+          </>
+        )}
+      </div>
+
+      <div className="panel">
+        <div className="setting-row">
+          <div className="sr-text"><b><Mail size={15} /> Mail – Aufgabe aus einer E-Mail</b>
+            <span>Mail kann eine E-Mail mit «Als Aufgabe in Planwerk» übergeben (Links «planwerk://…»). Planwerk öffnet dann die Schnell-Erfassung mit Betreff und Text – angelegt wird erst, wenn du «Hinzufügen» klickst. Unabhängig davon kannst du jederzeit eine .eml-Datei ins Planwerk-Fenster ziehen.</span></div>
+          <Switch checked={st.mail.enabled} onChange={(v) => run(() => (v ? api.integrations.enable('mail') : api.integrations.disable('mail')))} />
+        </div>
+      </div>
+
+      <div className="row">
+        <button className="btn ghost sm" onClick={() => api.integrations.openFolder()}><FolderOpen size={14} />Ordner der Verknüpfungen</button>
+        <span className="hint mono" style={{ fontSize: 11 }}>{st.dir}</span>
+      </div>
+      {st.error && <div className="hint" style={{ color: '#ff7b80' }}>Fehler: {st.error}</div>}
     </>
   );
 }

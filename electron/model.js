@@ -9,6 +9,7 @@
  * abgelehnt, ohne dass sich etwas ändert.
  */
 const crypto = require('crypto');
+const { BUILTIN, resolveChecklist } = require('./templates');
 
 const COLORS = ['gold', 'rot', 'orange', 'gelb', 'gruen', 'tuerkis', 'blau', 'lila', 'rosa', 'grau'];
 const BACKGROUNDS = ['sphere', 'gold', 'nacht', 'ozean', 'wald', 'glut', 'violett', 'graphit', 'rose', 'eis'];
@@ -19,8 +20,13 @@ const ROLES = ['editor', 'viewer'];
 const LIMITS = {
   projects: 500, sections: 100, tasks: 5000, checklist: 200, comments: 500,
   labels: 200, notebooks: 200, notes: 20000, tags: 30, activity: 300,
-  title: 300, description: 20000, comment: 5000, noteBytes: 10 * 1024 * 1024,
+  title: 300, description: 20000, comment: 5000,
+  // Notiztext ohne Bilder (Bilder liegen als eigene verschlüsselte Dateien daneben)
+  noteBytes: 2 * 1024 * 1024,
+  attachments: 50, attachmentBytes: 100 * 1024 * 1024, trash: 200, trashDays: 30, templates: 100,
 };
+const BLOB_ID = /^[A-Za-z0-9_-]{20,64}$/;
+const MIME_RE = /^[a-z0-9][a-z0-9!#$&^_.+-]{0,60}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,80}$/i;
 
 class OpError extends Error {
   constructor(message, code = 'invalid') {
@@ -96,7 +102,6 @@ const NODE_TYPES = new Set(['doc', 'paragraph', 'text', 'heading', 'bulletList',
   'taskList', 'taskItem', 'blockquote', 'codeBlock', 'horizontalRule', 'hardBreak', 'image']);
 const MARK_TYPES = new Set(['bold', 'italic', 'underline', 'strike', 'code', 'highlight', 'link']);
 const SAFE_LINK = /^(https?:\/\/|mailto:)/i;
-const SAFE_IMAGE = /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/;
 
 function sanitizeDoc(node, depth = 0) {
   if (depth > 60 || !node || typeof node !== 'object') return null;
@@ -127,8 +132,9 @@ function sanitizeDoc(node, depth = 0) {
   if (node.type === 'taskItem') out.attrs = { checked: a.checked === true };
   if (node.type === 'codeBlock') out.attrs = { language: typeof a.language === 'string' && /^[a-z0-9+#-]{1,20}$/i.test(a.language) ? a.language : null };
   if (node.type === 'image') {
-    if (typeof a.src !== 'string' || !SAFE_IMAGE.test(a.src)) return null;
-    out.attrs = { src: a.src, alt: typeof a.alt === 'string' ? a.alt.slice(0, 300) : null };
+    // Bilder stehen nie direkt im Text, sondern verweisen auf eine verschlüsselte Datei.
+    if (typeof a.blob !== 'string' || !BLOB_ID.test(a.blob)) return null;
+    out.attrs = { blob: a.blob, alt: typeof a.alt === 'string' ? a.alt.slice(0, 300) : null };
     return out;
   }
   if (Array.isArray(node.content)) {
@@ -153,6 +159,19 @@ function docText(node, acc = []) {
 }
 const plainText = (doc) => docText(doc).join('').replace(/\n{3,}/g, '\n\n').trim().slice(0, 100000);
 const EMPTY_DOC = () => ({ type: 'doc', content: [{ type: 'paragraph' }] });
+
+/** Notiz ohne Inhalt (Yjs-Zustand / JSON) – Inhalte laufen über die Echtzeit-Synchronisation. */
+function noteView(n) {
+  if (!n) return n;
+  const { y, doc, ...rest } = n;
+  return rest;
+}
+
+function cleanFileName(v) {
+  // Steuerzeichen für Schreibrichtung entfernen (Tarnung wie «Rechnung[RLO]fdp.exe»)
+  const s = str(v, 'Dateiname', 200, { min: 1 }).replace(/[\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, '').replace(/[\\/:*?"<>|]/g, '_').replace(/^\.+/, '_');
+  return s || 'Datei';
+}
 
 // ------------------------------------------------------------ Datum -------
 function addDays(dateString, n) {
@@ -207,6 +226,9 @@ function createWorkspaceData(ownerName = 'Ich') {
     notes: {},
     devices: {},
     invites: {},
+    templates: {},
+    blobSalt: crypto.randomBytes(32).toString('base64'),
+    blobGc: {},
     settings: { port: 47800, requireApproval: true, hostEnabled: false },
     createdAt: t,
   };
@@ -219,7 +241,7 @@ function createWorkspaceData(ownerName = 'Ich') {
   const ws = new Workspace(data);
   const owner = ws.ownerActor();
   ws.apply({ type: 'project.create', title: 'Eingang', inbox: true }, owner);
-  const pr = ws.apply({ type: 'project.create', title: 'Willkommen bei Planwerk', color: 'gold', view: 'board', background: 'sphere' }, owner).result;
+  const pr = ws.apply({ type: 'project.create', title: 'Willkommen bei Planwerk', color: 'gold', view: 'board', background: 'sphere', template: 'kanban' }, owner).result;
   const proj = data.projects[pr.id];
   const [s1, s2, s3] = proj.sections.map((s) => s.id);
   const mk = (sectionId, title, extra = {}) => ws.apply({ type: 'task.create', projectId: pr.id, sectionId, title, ...extra }, owner).result.id;
@@ -259,6 +281,8 @@ class Workspace {
     this.data = data;
     this.onChange = hooks.onChange || (() => {});
     this.isOnline = hooks.isOnline || (() => false);
+    // Prüft, ob eine Datei (Bild/Anhang) im verschlüsselten Speicher existiert.
+    this.hasBlob = hooks.hasBlob || (() => true);
   }
 
   ownerActor() {
@@ -300,7 +324,7 @@ class Workspace {
     const notebooks = {};
     for (const nb of Object.values(this.data.notebooks)) if (this.canSeeNotebook(nb, actor)) notebooks[nb.id] = nb;
     const notes = {};
-    for (const n of Object.values(this.data.notes)) if (notebooks[n.notebookId]) notes[n.id] = n;
+    for (const n of Object.values(this.data.notes)) if (notebooks[n.notebookId]) notes[n.id] = noteView(n);
     const me = actor.role === 'owner'
       ? { ...this.data.owner, role: 'owner' }
       : { id: actor.id, name: actor.name, role: actor.role, color: (this.data.devices[actor.id] || {}).color || 'grau' };
@@ -309,10 +333,18 @@ class Workspace {
       me,
       members: this.members(),
       labels: this.data.labels,
+      templates: this.templateList(),
       projects,
       notebooks,
       notes,
     };
+  }
+
+  templateList() {
+    return Object.values(this.data.templates || {}).map((t) => ({
+      id: t.id, title: t.title, color: t.color, view: t.view, createdAt: t.createdAt,
+      lists: t.sections.map((s) => s.title).filter(Boolean), tasks: t.sections.reduce((n, s) => n + s.tasks.length, 0),
+    }));
   }
 
   deltaFor(actor, aff) {
@@ -335,10 +367,11 @@ class Workspace {
       d.notes = {};
       for (const nid of aff.notes) {
         const n = this.data.notes[nid];
-        d.notes[nid] = this.canSeeNote(n, actor) ? n : null;
+        d.notes[nid] = this.canSeeNote(n, actor) ? noteView(n) : null;
       }
     }
     if (aff.labels) d.labels = this.data.labels;
+    if (aff.templates) d.templates = this.templateList();
     if (aff.members) d.members = this.members();
     if (aff.workspace) d.workspace = { id: this.data.id, name: this.data.name };
     if (aff.me) d.me = actor.role === 'owner' ? { ...this.data.owner, role: 'owner' } : undefined;
@@ -346,7 +379,7 @@ class Workspace {
   }
 
   static affected() {
-    return { projects: new Set(), notebooks: new Set(), notes: new Set(), labels: false, members: false, workspace: false, me: false };
+    return { projects: new Set(), notebooks: new Set(), notes: new Set(), labels: false, templates: false, members: false, workspace: false, me: false };
   }
 
   // ----------------------------------------------------------- Helfer ----
@@ -536,33 +569,96 @@ class Workspace {
   listDevices() {
     return Object.values(this.data.devices).map(({ secretHash, ...rest }) => ({ ...rest, online: !!this.isOnline(rest.id) }));
   }
+
+  /** Neuer Inhalt einer Notiz aus der Echtzeit-Bearbeitung (vom Hauptprozess, nicht von Geräten). */
+  setNoteContent(noteId, { y, doc, text }, actor) {
+    const n = this.data.notes[noteId];
+    if (!n) return false;
+    const textChanged = n.text !== text;
+    n.y = y;
+    n.doc = doc;
+    n.text = text;
+    n.rev += 1;
+    if (actor) {
+      n.updatedAt = now();
+      n.updatedBy = actor.id;
+      n.updatedByName = actor.name;
+    }
+    const aff = Workspace.affected();
+    aff.notes.add(noteId);
+    this.onChange(aff, actor || this.ownerActor(), { contentOnly: !textChanged });
+    return true;
+  }
+
+  /** Aufgabe in den Papierkorb des Projekts legen (ohne Prüfung – Aufrufer prüft). */
+  trashTask(p, task, actor) {
+    const s = this.findTaskSection(p, task.id);
+    const index = s ? s.taskIds.indexOf(task.id) : 0;
+    if (s) s.taskIds.splice(index, 1);
+    delete p.tasks[task.id];
+    p.trash.unshift({ task, sectionId: s ? s.id : null, index, deletedAt: now(), deletedBy: actor.id, deletedByName: actor.name });
+    if (p.trash.length > LIMITS.trash) p.trash.length = LIMITS.trash;
+  }
+
+  /** Alle Datei-Verweise (Anhänge) – für das Aufräumen nicht mehr benutzter Dateien. */
+  attachmentRefs(acc = new Set()) {
+    for (const p of Object.values(this.data.projects)) {
+      for (const t of Object.values(p.tasks)) for (const a of t.attachments || []) acc.add(a.blob);
+      for (const x of p.trash || []) for (const a of x.task.attachments || []) acc.add(a.blob);
+    }
+    return acc;
+  }
 }
 
 // =============================================================== OPS =======
 const OPS = {
   // ---------------------------------------------------------- Projekte --
   'project.create'(op, actor, aff) {
-    onlyKeys(op, ['type', 'title', 'color', 'view', 'background', 'inbox', 'template'], 'Projekt');
+    onlyKeys(op, ['type', 'title', 'color', 'view', 'background', 'inbox', 'template', 'templateId'], 'Projekt');
     if (Object.keys(this.data.projects).length >= LIMITS.projects) throw new OpError('Maximale Anzahl Projekte erreicht');
     const title = str(op.title, 'Titel', 120, { min: 1 });
-    const color = op.color === undefined ? 'gold' : oneOf(op.color, COLORS, 'Farbe');
-    const view = op.view === undefined ? 'board' : oneOf(op.view, VIEWS, 'Ansicht');
-    const background = op.background === undefined ? 'sphere' : oneOf(op.background, BACKGROUNDS, 'Hintergrund');
     const inbox = op.inbox === true && actor.role === 'owner' && !Object.values(this.data.projects).some((p) => p.inbox);
-    const template = op.template === undefined ? (view === 'board' ? 'kanban' : 'simple') : oneOf(op.template, ['kanban', 'simple', 'empty'], 'Vorlage');
+    // Vorlage: eingebaut (template) oder selbst gespeichert (templateId)
+    let tpl = null;
+    if (op.templateId !== undefined) {
+      tpl = (this.data.templates || {})[id(op.templateId, 'Vorlage')];
+      if (!tpl) throw new OpError('Vorlage nicht gefunden', 'notfound');
+    } else if (op.template !== undefined) {
+      if (typeof op.template !== 'string' || !Object.prototype.hasOwnProperty.call(BUILTIN, op.template)) throw new OpError('Vorlage ist ungültig');
+      tpl = BUILTIN[op.template];
+    }
+    const view = op.view !== undefined ? oneOf(op.view, VIEWS, 'Ansicht') : (tpl && tpl.view) || 'board';
+    if (!tpl) tpl = BUILTIN[view === 'board' ? 'kanban' : 'simple'];
+    const color = op.color !== undefined ? oneOf(op.color, COLORS, 'Farbe') : (COLORS.includes(tpl.color) ? tpl.color : 'gold');
+    const background = op.background !== undefined ? oneOf(op.background, BACKGROUNDS, 'Hintergrund') : (BACKGROUNDS.includes(tpl.background) ? tpl.background : 'sphere');
     const pid = newId('p_');
-    const sec = (t) => ({ id: newId('s_'), title: t, taskIds: [] });
-    const sections = inbox ? [sec('')]
-      : template === 'kanban' ? [sec('Zu erledigen'), sec('In Arbeit'), sec('Erledigt')]
-        : template === 'simple' ? [sec('')] : [sec('Liste')];
     const t = now();
-    this.data.projects[pid] = {
+    const project = {
       id: pid, title, color, view: inbox ? 'list' : view, background, favorite: false, archived: false, inbox,
       access: actor.role === 'owner' ? { mode: 'private', devices: [] } : { mode: 'selected', devices: [actor.id] },
       createdBy: actor.id, createdAt: t, updatedAt: t,
-      sections, tasks: {}, activity: [],
+      sections: [], tasks: {}, activity: [], trash: [],
     };
-    this.log(this.data.projects[pid], actor, 'hat das Projekt erstellt');
+    const sources = inbox ? [{ title: '', tasks: [] }] : tpl.sections;
+    for (const s of sources.slice(0, LIMITS.sections)) {
+      const sec = { id: newId('s_'), title: String(s.title || '').slice(0, 120), taskIds: [] };
+      for (const src of (s.tasks || []).slice(0, 500)) {
+        const task = blankTask(actor, t, {
+          title: String(src.title || 'Aufgabe').slice(0, LIMITS.title),
+          description: String(src.description || '').slice(0, LIMITS.description),
+          priority: [1, 2, 3, 4].includes(src.priority) ? src.priority : 4,
+          labels: (src.labels || []).filter((l) => this.data.labels[l]),
+        });
+        task.checklist = resolveChecklist(src.checklist).slice(0, LIMITS.checklist)
+          .map((text) => ({ id: newId('c_'), text: String(text).slice(0, 500), done: false }));
+        project.tasks[task.id] = task;
+        sec.taskIds.push(task.id);
+      }
+      project.sections.push(sec);
+    }
+    if (!project.sections.length) project.sections.push({ id: newId('s_'), title: '', taskIds: [] });
+    this.data.projects[pid] = project;
+    this.log(project, actor, 'hat das Projekt erstellt');
     aff.projects.add(pid);
     return { id: pid };
   },
@@ -648,7 +744,8 @@ const OPS = {
     const p = this.project(op.projectId, actor);
     const s = this.section(p, op.sectionId);
     if (p.sections.length <= 1) throw new OpError('Die letzte Liste kann nicht gelöscht werden');
-    for (const tid of s.taskIds) delete p.tasks[tid];
+    // Karten landen im Papierkorb und lassen sich wiederherstellen.
+    for (const tid of [...s.taskIds].reverse()) if (p.tasks[tid]) this.trashTask(p, p.tasks[tid], actor);
     p.sections.splice(p.sections.indexOf(s), 1);
     p.updatedAt = now();
     this.log(p, actor, `hat die Liste «${s.title || 'Ohne Titel'}» gelöscht`);
@@ -662,8 +759,7 @@ const OPS = {
     const s = op.sectionId === undefined ? p.sections[0] : this.section(p, op.sectionId);
     if (Object.keys(p.tasks).length >= LIMITS.tasks) throw new OpError('Maximale Anzahl Aufgaben erreicht');
     const t = now();
-    const task = {
-      id: newId('t_'),
+    const task = blankTask(actor, t, {
       title: str(op.title, 'Titel', LIMITS.title, { min: 1 }),
       description: op.description === undefined ? '' : str(op.description, 'Beschreibung', LIMITS.description, { multiline: true }),
       priority: op.priority === undefined ? 4 : int(op.priority, 1, 4, 'Priorität'),
@@ -671,14 +767,9 @@ const OPS = {
       time: op.time === undefined ? null : timeStr(op.time),
       repeat: op.repeat === undefined || op.repeat === null ? null : oneOf(op.repeat, REPEATS, 'Wiederholung'),
       done: op.done === undefined ? false : bool(op.done, 'Erledigt'),
-      doneAt: null,
       labels: op.labels === undefined ? [] : this.labelIds(op.labels),
       assignees: op.assignees === undefined ? [] : this.memberIds(op.assignees),
-      cover: null,
-      checklist: [],
-      comments: [],
-      createdAt: t, createdBy: actor.id, updatedAt: t,
-    };
+    });
     if (task.done) task.doneAt = t;
     const position = op.position === undefined ? 'bottom' : oneOf(op.position, ['top', 'bottom'], 'Position');
     p.tasks[task.id] = task;
@@ -694,7 +785,7 @@ const OPS = {
     const p = this.project(op.projectId, actor);
     const task = this.task(p, op.taskId);
     const patch = obj(op.patch);
-    onlyKeys(patch, ['title', 'description', 'priority', 'due', 'time', 'repeat', 'done', 'labels', 'assignees', 'cover'], 'Aufgabe');
+    onlyKeys(patch, ['title', 'description', 'priority', 'due', 'time', 'repeat', 'done', 'labels', 'assignees', 'cover', 'coverImage'], 'Aufgabe');
     const next = {};
     if (patch.title !== undefined) next.title = str(patch.title, 'Titel', LIMITS.title, { min: 1 });
     if (patch.description !== undefined) next.description = str(patch.description, 'Beschreibung', LIMITS.description, { multiline: true });
@@ -706,6 +797,14 @@ const OPS = {
     if (patch.labels !== undefined) next.labels = this.labelIds(patch.labels);
     if (patch.assignees !== undefined) next.assignees = this.memberIds(patch.assignees);
     if (patch.cover !== undefined) next.cover = patch.cover === null ? null : oneOf(patch.cover, COLORS, 'Farbe');
+    if (patch.coverImage !== undefined) {
+      if (patch.coverImage === null) next.coverImage = null;
+      else {
+        const a = task.attachments.find((x) => x.id === id(patch.coverImage, 'Anhang'));
+        if (!a || !/^image\/(png|jpeg|gif|webp)$/.test(a.mime)) throw new OpError('Nur Bilder können Titelbild sein');
+        next.coverImage = a.id;
+      }
+    }
 
     // Wiederkehrende Aufgabe: Erledigen schiebt das Datum weiter.
     const repeat = next.repeat !== undefined ? next.repeat : task.repeat;
@@ -761,11 +860,48 @@ const OPS = {
     onlyKeys(op, ['type', 'projectId', 'taskId'], 'Aufgabe');
     const p = this.project(op.projectId, actor);
     const task = this.task(p, op.taskId);
-    const s = this.findTaskSection(p, task.id);
-    if (s) s.taskIds.splice(s.taskIds.indexOf(task.id), 1);
-    delete p.tasks[task.id];
+    this.trashTask(p, task, actor);
     p.updatedAt = now();
-    this.log(p, actor, `hat «${task.title}» gelöscht`);
+    this.log(p, actor, `hat «${task.title}» gelöscht`, task.id);
+    aff.projects.add(p.id);
+  },
+
+  'task.restore'(op, actor, aff) {
+    onlyKeys(op, ['type', 'projectId', 'taskId'], 'Aufgabe');
+    const p = this.project(op.projectId, actor);
+    const idx = p.trash.findIndex((x) => x.task.id === id(op.taskId, 'Aufgabe'));
+    if (idx < 0) throw new OpError('Aufgabe nicht im Papierkorb', 'notfound');
+    if (Object.keys(p.tasks).length >= LIMITS.tasks) throw new OpError('Maximale Anzahl Aufgaben erreicht');
+    const [entry] = p.trash.splice(idx, 1);
+    const s = p.sections.find((x) => x.id === entry.sectionId) || p.sections[0];
+    const task = entry.task;
+    // Zugeteilte Personen, die keinen Zugriff mehr haben, entfernen
+    const members = new Set(this.members().map((m) => m.id));
+    task.assignees = (task.assignees || []).filter((m) => members.has(m));
+    task.labels = (task.labels || []).filter((l) => this.data.labels[l]);
+    p.tasks[task.id] = task;
+    s.taskIds.splice(Math.min(entry.index, s.taskIds.length), 0, task.id);
+    task.updatedAt = now();
+    p.updatedAt = now();
+    this.log(p, actor, `hat «${task.title}» wiederhergestellt`, task.id);
+    aff.projects.add(p.id);
+    return { id: task.id };
+  },
+
+  'task.purge'(op, actor, aff) {
+    onlyKeys(op, ['type', 'projectId', 'taskId'], 'Aufgabe');
+    const p = this.project(op.projectId, actor);
+    const idx = p.trash.findIndex((x) => x.task.id === id(op.taskId, 'Aufgabe'));
+    if (idx < 0) throw new OpError('Aufgabe nicht im Papierkorb', 'notfound');
+    p.trash.splice(idx, 1);
+    aff.projects.add(p.id);
+  },
+
+  'trash.empty'(op, actor, aff) {
+    onlyKeys(op, ['type', 'projectId'], 'Papierkorb');
+    const p = this.project(op.projectId, actor);
+    if (actor.role !== 'owner' && p.createdBy !== actor.id) throw new OpError('Nur der Host oder der Ersteller kann den Papierkorb leeren', 'forbidden');
+    p.trash = [];
     aff.projects.add(p.id);
   },
 
@@ -782,6 +918,9 @@ const OPS = {
       done: false, doneAt: null, createdAt: t, createdBy: actor.id, updatedAt: t,
     };
     copy.checklist = copy.checklist.map((c) => ({ ...c, id: newId('c_'), done: false }));
+    const attIds = new Map();
+    copy.attachments = (copy.attachments || []).map((a) => { const nid = newId('f_'); attIds.set(a.id, nid); return { ...a, id: nid }; });
+    copy.coverImage = copy.coverImage ? attIds.get(copy.coverImage) || null : null;
     p.tasks[copy.id] = copy;
     s.taskIds.splice(s.taskIds.indexOf(task.id) + 1, 0, copy.id);
     this.log(p, actor, `hat «${task.title}» dupliziert`, copy.id);
@@ -800,6 +939,25 @@ const OPS = {
     task.updatedAt = now();
     aff.projects.add(p.id);
     return { id: item.id };
+  },
+  'checklist.addMany'(op, actor, aff) {
+    onlyKeys(op, ['type', 'projectId', 'taskId', 'items', 'template'], 'Checkliste');
+    const p = this.project(op.projectId, actor);
+    const task = this.task(p, op.taskId);
+    let items;
+    if (op.template !== undefined) {
+      if (typeof op.template !== 'string') throw new OpError('Vorlage ist ungültig');
+      items = resolveChecklist(op.template);
+      if (!items.length) throw new OpError('Vorlage nicht gefunden', 'notfound');
+    } else {
+      if (!Array.isArray(op.items) || op.items.length > LIMITS.checklist) throw new OpError('Einträge ungültig');
+      items = op.items.map((x) => str(x, 'Eintrag', 500, { min: 1 }));
+    }
+    if (task.checklist.length + items.length > LIMITS.checklist) throw new OpError('Checkliste ist voll');
+    for (const text of items) task.checklist.push({ id: newId('c_'), text: String(text).slice(0, 500), done: false });
+    task.updatedAt = now();
+    aff.projects.add(p.id);
+    return { count: items.length };
   },
   'checklist.update'(op, actor, aff) {
     onlyKeys(op, ['type', 'projectId', 'taskId', 'itemId', 'patch'], 'Checkliste');
@@ -849,6 +1007,86 @@ const OPS = {
     if (actor.role !== 'owner' && task.comments[idx].by !== actor.id) throw new OpError('Nur eigene Kommentare können gelöscht werden', 'forbidden');
     task.comments.splice(idx, 1);
     aff.projects.add(p.id);
+  },
+
+  // ------------------------------------------------------------ Anhänge --
+  'attachment.add'(op, actor, aff) {
+    onlyKeys(op, ['type', 'projectId', 'taskId', 'blob', 'name', 'size', 'mime'], 'Anhang');
+    const p = this.project(op.projectId, actor);
+    const task = this.task(p, op.taskId);
+    if (task.attachments.length >= LIMITS.attachments) throw new OpError(`Maximal ${LIMITS.attachments} Anhänge pro Karte`);
+    if (typeof op.blob !== 'string' || !BLOB_ID.test(op.blob)) throw new OpError('Datei ist ungültig');
+    if (!this.hasBlob(op.blob)) throw new OpError('Datei wurde nicht gefunden – bitte erneut hochladen', 'notfound');
+    const a = {
+      id: newId('f_'),
+      blob: op.blob,
+      name: cleanFileName(op.name),
+      size: int(op.size, 0, LIMITS.attachmentBytes, 'Grösse'),
+      mime: typeof op.mime === 'string' && MIME_RE.test(op.mime) ? op.mime.toLowerCase() : 'application/octet-stream',
+      addedAt: now(), addedBy: actor.id, addedByName: actor.name,
+    };
+    task.attachments.push(a);
+    if (!task.coverImage && /^image\/(png|jpeg|gif|webp)$/.test(a.mime) && task.attachments.filter((x) => x.mime.startsWith('image/')).length === 1) {
+      task.coverImage = a.id;
+    }
+    task.updatedAt = now();
+    this.log(p, actor, `hat «${a.name}» an «${task.title}» angehängt`, task.id);
+    aff.projects.add(p.id);
+    return { id: a.id };
+  },
+  'attachment.rename'(op, actor, aff) {
+    onlyKeys(op, ['type', 'projectId', 'taskId', 'attachmentId', 'name'], 'Anhang');
+    const p = this.project(op.projectId, actor);
+    const task = this.task(p, op.taskId);
+    const a = task.attachments.find((x) => x.id === id(op.attachmentId, 'Anhang'));
+    if (!a) throw new OpError('Anhang nicht gefunden', 'notfound');
+    a.name = cleanFileName(op.name);
+    task.updatedAt = now();
+    aff.projects.add(p.id);
+  },
+  'attachment.remove'(op, actor, aff) {
+    onlyKeys(op, ['type', 'projectId', 'taskId', 'attachmentId'], 'Anhang');
+    const p = this.project(op.projectId, actor);
+    const task = this.task(p, op.taskId);
+    const idx = task.attachments.findIndex((x) => x.id === id(op.attachmentId, 'Anhang'));
+    if (idx < 0) throw new OpError('Anhang nicht gefunden', 'notfound');
+    const [a] = task.attachments.splice(idx, 1);
+    if (task.coverImage === a.id) task.coverImage = null;
+    task.updatedAt = now();
+    this.log(p, actor, `hat «${a.name}» von «${task.title}» entfernt`, task.id);
+    aff.projects.add(p.id);
+  },
+
+  // ----------------------------------------------------------- Vorlagen --
+  'template.save'(op, actor, aff) {
+    onlyKeys(op, ['type', 'projectId', 'title'], 'Vorlage');
+    const p = this.project(op.projectId, actor);
+    this.data.templates ||= {};
+    if (Object.keys(this.data.templates).length >= LIMITS.templates) throw new OpError('Maximale Anzahl Vorlagen erreicht');
+    const tid = newId('v_');
+    this.data.templates[tid] = {
+      id: tid,
+      title: str(op.title, 'Name', 120, { min: 1 }),
+      color: p.color, view: p.view, background: p.background,
+      sections: p.sections.map((s) => ({
+        title: s.title,
+        tasks: s.taskIds.map((x) => p.tasks[x]).filter(Boolean).map((t) => ({
+          title: t.title, description: t.description, priority: t.priority, labels: [...t.labels],
+          checklist: t.checklist.map((c) => c.text),
+        })),
+      })),
+      createdAt: now(), createdBy: actor.id,
+    };
+    aff.templates = true;
+    return { id: tid };
+  },
+  'template.delete'(op, actor, aff) {
+    onlyKeys(op, ['type', 'templateId'], 'Vorlage');
+    const t = (this.data.templates || {})[id(op.templateId, 'Vorlage')];
+    if (!t) throw new OpError('Vorlage nicht gefunden', 'notfound');
+    if (actor.role !== 'owner' && t.createdBy !== actor.id) throw new OpError('Nur der Host oder der Ersteller kann die Vorlage löschen', 'forbidden');
+    delete this.data.templates[t.id];
+    aff.templates = true;
   },
 
   // ------------------------------------------------------------- Labels --
@@ -941,7 +1179,7 @@ const OPS = {
     if (Object.keys(this.data.notes).length >= LIMITS.notes) throw new OpError('Maximale Anzahl Notizen erreicht');
     const doc = op.doc === undefined ? EMPTY_DOC() : (sanitizeDoc(op.doc) || EMPTY_DOC());
     if (doc.type !== 'doc') throw new OpError('Notizinhalt ungültig');
-    if (Buffer.byteLength(JSON.stringify(doc)) > LIMITS.noteBytes) throw new OpError('Notiz ist zu gross (max. 10 MB)');
+    if (Buffer.byteLength(JSON.stringify(doc)) > LIMITS.noteBytes) throw new OpError('Notiz ist zu gross (max. 2 MB Text)');
     const t = now();
     const note = {
       id: newId('n_'), notebookId: nb.id,
@@ -959,16 +1197,9 @@ const OPS = {
     onlyKeys(op, ['type', 'noteId', 'patch'], 'Notiz');
     const note = this.note(op.noteId, actor);
     const patch = obj(op.patch);
-    onlyKeys(patch, ['title', 'doc', 'tags', 'pinned', 'notebookId'], 'Notiz');
+    onlyKeys(patch, ['title', 'tags', 'pinned', 'notebookId'], 'Notiz');
     const next = {};
     if (patch.title !== undefined) next.title = str(patch.title, 'Titel', 200);
-    if (patch.doc !== undefined) {
-      const doc = sanitizeDoc(patch.doc);
-      if (!doc || doc.type !== 'doc') throw new OpError('Notizinhalt ungültig');
-      if (Buffer.byteLength(JSON.stringify(doc)) > LIMITS.noteBytes) throw new OpError('Notiz ist zu gross (max. 10 MB)');
-      next.doc = doc;
-      next.text = plainText(doc);
-    }
     if (patch.tags !== undefined) next.tags = tagList(patch.tags);
     if (patch.pinned !== undefined) next.pinned = bool(patch.pinned, 'Angeheftet');
     if (patch.notebookId !== undefined) next.notebookId = this.notebook(patch.notebookId, actor).id;
@@ -992,6 +1223,28 @@ const OPS = {
   },
 };
 
+function blankTask(actor, t, fields) {
+  return {
+    id: newId('t_'),
+    title: fields.title,
+    description: fields.description || '',
+    priority: fields.priority || 4,
+    due: fields.due || null,
+    time: fields.time || null,
+    repeat: fields.repeat || null,
+    done: !!fields.done,
+    doneAt: fields.done ? t : null,
+    labels: fields.labels || [],
+    assignees: fields.assignees || [],
+    cover: null,
+    coverImage: null,
+    checklist: [],
+    comments: [],
+    attachments: [],
+    createdAt: t, createdBy: actor.id, updatedAt: t,
+  };
+}
+
 function tagList(v) {
   if (!Array.isArray(v) || v.length > LIMITS.tags) throw new OpError('Tags ungültig');
   const out = [];
@@ -1010,10 +1263,19 @@ function repairWorkspace(data) {
   data.notes ||= {};
   data.devices ||= {};
   data.invites ||= {};
+  data.templates ||= {};
+  data.blobGc ||= {};
+  if (typeof data.blobSalt !== 'string' || Buffer.from(data.blobSalt, 'base64').length !== 32) data.blobSalt = crypto.randomBytes(32).toString('base64');
   data.settings = { port: 47800, requireApproval: true, hostEnabled: false, ...(data.settings || {}) };
+  const trashLimit = now() - LIMITS.trashDays * 24 * 60 * 60 * 1000;
   for (const p of Object.values(data.projects)) {
     p.activity ||= [];
     p.access ||= { mode: 'private', devices: [] };
+    p.trash = (p.trash || []).filter((x) => x && x.task && x.deletedAt > trashLimit);
+    for (const t of Object.values(p.tasks)) {
+      t.attachments ||= [];
+      if (t.coverImage === undefined) t.coverImage = null;
+    }
     if (!p.sections.length) p.sections.push({ id: newId('s_'), title: '', taskIds: [] });
     // Aufgaben ohne Liste der ersten Liste zuordnen, Waisen entfernen
     const placed = new Set();
@@ -1033,6 +1295,6 @@ function repairWorkspace(data) {
 }
 
 module.exports = {
-  Workspace, OpError, createWorkspaceData, repairWorkspace, sanitizeDoc, plainText, nextRepeat,
-  COLORS, BACKGROUNDS, LIMITS, newId,
+  Workspace, OpError, createWorkspaceData, repairWorkspace, sanitizeDoc, plainText, nextRepeat, noteView,
+  COLORS, BACKGROUNDS, LIMITS, newId, EMPTY_DOC, BLOB_ID,
 };

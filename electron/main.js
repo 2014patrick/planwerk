@@ -8,7 +8,8 @@
  *  - Die Oberfläche darf KEINE Netzwerkverbindungen aufbauen
  *  - Keine Navigation/Popups, keine Berechtigungen (Kamera, Mikrofon …)
  *  - IPC nur vom eigenen Fenster, jede Eingabe wird im Modell geprüft
- *  - Daten verschlüsselt (AES-256-GCM), Schlüssel durch Windows (DPAPI) geschützt
+ *  - Daten verschlüsselt (AES-256-GCM), Schlüssel durch Windows (DPAPI) geschützt,
+ *    zusätzlich mit einem Wiederherstellungsschlüssel wiederherstellbar
  */
 const {
   app, BrowserWindow, ipcMain, session, shell, protocol, dialog, safeStorage,
@@ -19,45 +20,72 @@ const fs = require('fs');
 const os = require('os');
 const crypto = require('crypto');
 const config = require('./config');
-const { SecureStore, writeAtomic, exportEncrypt, exportDecrypt } = require('./secure-file');
-const { Workspace, createWorkspaceData, repairWorkspace, OpError } = require('./model');
+const { SecureStore, writeAtomic } = require('./secure-file');
+const { Workspace, createWorkspaceData, repairWorkspace, OpError, noteView } = require('./model');
+const { WorkspaceStorage, readBundle, readBundleHeader, readFolder } = require('./storage');
+const { BlobStore } = require('./blobs');
+const keys = require('./keys');
+const { NoteDocs } = require('./notedocs');
 const { HostServer } = require('./host');
 const { RemoteWorkspace, pair } = require('./client');
+const { RemoteCache } = require('./remote-cache');
 const { generateHostCertificate, lanAddresses, buildConnectionString, fpShort, validHost } = require('./net-util');
 const { Updater } = require('./updater');
+const { writeExport, readExport } = require('./export');
+const attachments = require('./attachments');
+const { Integrations, parseAppUrl } = require('./integrations');
+const { builtinList } = require('./templates');
+const { blobRefs, yDocToJson } = require('./ydoc');
 const UPDATE_KEY = require('./update-key');
 
 // ------------------------------------------------------------ Start-Setup --
 app.setAppUserModelId(config.APP_ID);
 const PORTABLE_DIR = process.env.PORTABLE_EXECUTABLE_DIR || null;
 const PORTABLE_FILE = process.env.PORTABLE_EXECUTABLE_FILE || null;
+// Installiert (NSIS): Deinstallationsprogramm liegt neben der .exe
+const INSTALLED = !PORTABLE_FILE && app.isPackaged && fs.existsSync(path.join(path.dirname(process.execPath), 'Uninstall Planwerk.exe'));
+const VARIANT = PORTABLE_FILE ? 'portable' : INSTALLED ? 'installed' : 'dev';
+const EXE_PATH = PORTABLE_FILE || (INSTALLED ? process.execPath : null);
+const ARGS = process.argv.slice(1);
+const SELFTEST = ARGS.includes('--selftest') ? ARGS[ARGS.indexOf('--selftest') + 1] || '' : null;
+const AUTOSTART = ARGS.includes('--autostart');
+
 app.setPath('userData', path.join(app.getPath('appData'), 'Planwerk'));
 const APPDATA_DATA_DIR = path.join(app.getPath('userData'), 'data');
+const APP_STATE_FILE = path.join(app.getPath('userData'), 'app-state.json');
+const readAppState = () => { try { return JSON.parse(fs.readFileSync(APP_STATE_FILE, 'utf8')); } catch { return {}; } };
+const writeAppState = (s) => { try { fs.mkdirSync(path.dirname(APP_STATE_FILE), { recursive: true }); fs.writeFileSync(APP_STATE_FILE, JSON.stringify(s, null, 2)); } catch { /* egal */ } };
+const hasData = (dir) => fs.existsSync(path.join(dir, 'core.sbx')) || fs.existsSync(path.join(dir, 'workspace.sbx'));
+
 /**
  * Speicherort der (verschlüsselten) Daten.
- * Standard: %APPDATA%\Planwerk\data
- * Portabel: Existiert neben der .exe ein Ordner «Planwerk-Daten», liegen die
- * Daten dort – pro PC und Windows-Konto in einem eigenen Unterordner. So kann
- * der Ordner per Synology Drive/OneDrive synchronisiert werden, ohne dass sich
- * mehrere PCs in die Quere kommen. Browser-Caches bleiben immer in %APPDATA%.
+ * Portabel mit Ordner «Planwerk-Daten» neben der .exe: dort, pro PC und
+ * Windows-Konto ein eigener Unterordner (sicher für Synology Drive/OneDrive).
+ * Installiert: der zuletzt benutzte Datenordner (z. B. von der portablen
+ * Version), sonst %APPDATA%\Planwerk\data.
  */
 const DATA_DIR = (() => {
+  if (SELFTEST !== null) return path.join(os.tmpdir(), `planwerk-selbsttest-${process.pid}`);
+  const state = readAppState();
   const base = PORTABLE_DIR && path.join(PORTABLE_DIR, 'Planwerk-Daten');
-  if (!base || !fs.existsSync(base)) return APPDATA_DATA_DIR;
-  const device = `${os.hostname()}-${os.userInfo().username}`.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 80);
-  const dir = path.join(base, device);
-  try {
-    // Bisherige Daten aus %APPDATA% einmalig übernehmen (Original bleibt als Sicherung).
-    if (!fs.existsSync(path.join(dir, 'workspace.sbx')) && fs.existsSync(path.join(APPDATA_DATA_DIR, 'workspace.sbx'))) {
-      fs.cpSync(APPDATA_DATA_DIR, dir, { recursive: true, errorOnExist: false });
-    }
-  } catch { /* dann eben frisch beginnen */ }
+  let dir = APPDATA_DATA_DIR;
+  if (base && fs.existsSync(base)) {
+    const device = `${os.hostname()}-${os.userInfo().username}`.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 80);
+    dir = path.join(base, device);
+    try {
+      // Bisherige Daten aus %APPDATA% einmalig übernehmen (Original bleibt als Sicherung).
+      if (!hasData(dir) && hasData(APPDATA_DATA_DIR)) fs.cpSync(APPDATA_DATA_DIR, dir, { recursive: true, errorOnExist: false });
+    } catch { /* dann eben frisch beginnen */ }
+  } else if (VARIANT === 'installed' && state.dataDir && !hasData(APPDATA_DATA_DIR) && hasData(state.dataDir)) {
+    dir = state.dataDir;
+  }
+  if (state.dataDir !== dir || state.variant !== VARIANT) writeAppState({ ...state, dataDir: dir, variant: VARIANT, exe: EXE_PATH });
   return dir;
 })();
 const RENDERER_DIR = path.join(__dirname, '..', 'dist', 'renderer');
 const ICON_PATH = path.join(__dirname, '..', 'build', 'icon.png');
 
-if (!app.requestSingleInstanceLock()) {
+if (SELFTEST === null && !app.requestSingleInstanceLock()) {
   app.quit();
   return;
 }
@@ -86,77 +114,148 @@ const MIME = {
   '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg',
   '.webp': 'image/webp', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.woff': 'font/woff', '.json': 'application/json',
 };
+const IMAGE_MIME = /^image\/(png|jpeg|gif|webp)$/;
 
 // ------------------------------------------------------------------ Zustand --
 let win = null;
 let tray = null;
 let quitting = false;
 let keyInfo = null;
+let locked = null; // Wiederherstellungs-Modus: Daten noch nicht entsperrt
 let workspace = null;
-let workspaceStore = null;
+let storage = null;
+let blobs = null;
+let notes = null;
 let localStore = null;
 let localState = null;
 let host = null;
 let updater = null;
+let integrations = null;
+let pendingRecovery = null;
+let servicesStarted = false;
 const remotes = new Map();
 const pendingJoins = new Map();
 const hostLog = [];
+const intents = [];
 
 const send = (channel, ...args) => {
   if (win && !win.isDestroyed()) win.webContents.send(channel, ...args);
 };
 
 // ---------------------------------------------------- Schlüssel & Speicher --
+const KEY_FILE = () => path.join(DATA_DIR, 'key.bin');
+const RAW_KEY_FILE = () => path.join(DATA_DIR, 'key.raw');
+const RECOVERY_FILE = () => path.join(DATA_DIR, 'key-recovery.json');
+
+function readRecoveryWrap(dir = DATA_DIR) {
+  try { return JSON.parse(fs.readFileSync(path.join(dir, 'key-recovery.json'), 'utf8')); } catch { return null; }
+}
+
 function loadKey() {
   fs.mkdirSync(DATA_DIR, { recursive: true });
-  const protectedFile = path.join(DATA_DIR, 'key.bin');
-  const rawFile = path.join(DATA_DIR, 'key.raw');
-  if (fs.existsSync(protectedFile)) {
-    const key = Buffer.from(safeStorage.decryptString(fs.readFileSync(protectedFile)), 'base64');
+  if (fs.existsSync(KEY_FILE())) {
+    let key;
+    try {
+      key = Buffer.from(safeStorage.decryptString(fs.readFileSync(KEY_FILE())), 'base64');
+    } catch {
+      throw Object.assign(new Error('Der Schlüssel dieses Datenordners gehört zu einem anderen Windows-Konto oder PC.'), { code: 'KEY' });
+    }
+    if (key.length !== 32) throw Object.assign(new Error('Schlüsseldatei ist beschädigt.'), { code: 'KEY' });
     return { key, protected: true };
   }
-  if (fs.existsSync(rawFile)) return { key: fs.readFileSync(rawFile), protected: false };
+  if (fs.existsSync(RAW_KEY_FILE())) return { key: fs.readFileSync(RAW_KEY_FILE()), protected: false };
+  if (hasData(DATA_DIR)) throw Object.assign(new Error('Der Schlüssel zu diesen Daten fehlt.'), { code: 'KEY' });
   const key = crypto.randomBytes(32);
+  storeKey(key);
+  return { key, protected: safeStorage.isEncryptionAvailable() };
+}
+
+function storeKey(key) {
   if (safeStorage.isEncryptionAvailable()) {
-    writeAtomic(protectedFile, safeStorage.encryptString(key.toString('base64')));
-    return { key, protected: true };
+    writeAtomic(KEY_FILE(), safeStorage.encryptString(key.toString('base64')));
+    fs.rmSync(RAW_KEY_FILE(), { force: true });
+  } else {
+    writeAtomic(RAW_KEY_FILE(), key);
   }
-  writeAtomic(rawFile, key);
-  return { key, protected: false };
 }
 
 function defaultLocal() {
   return {
     connections: [],
     hostCert: null,
-    ui: { theme: 'dark', autoUpdate: true, onboarded: false, bounds: null, trayHint: false },
+    integrations: {},
+    ui: {
+      theme: 'dark', autoUpdate: true, onboarded: false, bounds: null, trayHint: false,
+      autostart: false, autostartHidden: true, images: { autoCompress: true, maxPx: 2560 }, elektro: true, recoveryHint: 0,
+    },
   };
 }
 
 function saveLocal() { localStore.saveSoon(localState); }
 
+/** Bilder aus Planwerk 1.0 (direkt im Text) in die verschlüsselte Dateiablage verschieben. */
+function migrateLegacy(data, key) {
+  repairWorkspace(data);
+  const store = new BlobStore({ dir: path.join(DATA_DIR, 'blobs'), key, salt: data.blobSalt });
+  const walk = (node) => {
+    if (!node || typeof node !== 'object') return;
+    if (node.type === 'image' && node.attrs && typeof node.attrs.src === 'string') {
+      const m = node.attrs.src.match(/^data:(image\/(?:png|jpeg|gif|webp));base64,([A-Za-z0-9+/=]+)$/);
+      node.attrs = m ? { blob: store.put(Buffer.from(m[2], 'base64'), m[1]), alt: node.attrs.alt || null } : { blob: null };
+    }
+    if (Array.isArray(node.content)) node.content.forEach(walk);
+  };
+  for (const n of Object.values(data.notes || {})) walk(n.doc);
+}
+
 function initData() {
   keyInfo = loadKey();
-  workspaceStore = new SecureStore({
-    file: path.join(DATA_DIR, 'workspace.sbx'), key: keyInfo.key, name: 'workspace', backupDir: path.join(DATA_DIR, 'backups'),
-  });
+  storage = new WorkspaceStorage({ dir: DATA_DIR, key: keyInfo.key, recoveryWrap: () => readRecoveryWrap() });
+  const { data } = storage.load(() => createWorkspaceData(os.userInfo().username || 'Ich'), (d) => migrateLegacy(d, keyInfo.key));
+  repairWorkspace(data);
+  blobs = new BlobStore({ dir: path.join(DATA_DIR, 'blobs'), key: keyInfo.key, salt: data.blobSalt });
   localStore = new SecureStore({ file: path.join(DATA_DIR, 'local.sbx'), key: keyInfo.key, name: 'local' });
-  const data = workspaceStore.load(() => createWorkspaceData(os.userInfo().username || 'Ich'));
   localState = { ...defaultLocal(), ...localStore.load(defaultLocal) };
   localState.ui = { ...defaultLocal().ui, ...(localState.ui || {}) };
-  workspace = new Workspace(repairWorkspace(data), {
+  localState.integrations ||= {};
+  workspace = new Workspace(data, {
     onChange: onWorkspaceChange,
     isOnline: (id) => !!(host && host.isOnline(id)),
+    hasBlob: (id) => blobs.has(id),
   });
-  workspaceStore.saveNow(workspace.data);
+  storage.data = workspace.data;
+  storage.markCore();
+  storage.flush();
+  if (notes) notes.setWorkspace(workspace); else notes = new NoteDocs({ workspace });
   saveLocal();
+  locked = null;
 }
 
 function onWorkspaceChange(aff) {
-  workspaceStore.saveSoon(workspace.data);
+  storage.markAffected(aff);
+  for (const id of aff.notes) if (!workspace.data.notes[id] && notes) notes.drop(id, 'deleted');
   const d = workspace.deltaFor(workspace.ownerActor(), aff);
   if (Object.values(d).some((v) => v !== undefined)) send('ws:delta', 'local', d);
   if (host && host.running) host.broadcast(aff);
+  if (integrations && aff.projects.size) integrations.schedule();
+}
+
+// --------------------------------------------------------- Aufräumen -------
+/** Dateien, auf die nichts mehr verweist, nach 30 Tagen löschen (länger als die Sicherungen). */
+function blobGc() {
+  if (!workspace || !blobs) return;
+  const refs = workspace.attachmentRefs();
+  for (const n of Object.values(workspace.data.notes)) for (const id of blobRefs(n.doc)) refs.add(id);
+  if (notes) for (const [, e] of notes.entries) for (const id of blobRefs(yDocToJson(e.doc))) refs.add(id);
+  const gcMap = workspace.data.blobGc || (workspace.data.blobGc = {});
+  const now = Date.now();
+  for (const id of blobs.list()) {
+    if (refs.has(id)) { delete gcMap[id]; continue; }
+    if (!gcMap[id]) gcMap[id] = now;
+    else if (now - gcMap[id] > 30 * 24 * 60 * 60 * 1000) { blobs.delete(id); delete gcMap[id]; }
+  }
+  for (const id of Object.keys(gcMap)) if (!blobs.has(id)) delete gcMap[id];
+  storage.markCore();
 }
 
 // ------------------------------------------------------------- Host-Modus --
@@ -180,6 +279,7 @@ async function ensureCert() {
 }
 
 function hostStatus() {
+  if (!workspace) return null;
   const cert = localState.hostCert;
   return {
     running: !!(host && host.running),
@@ -203,6 +303,8 @@ async function startHost() {
   if (!host) {
     host = new HostServer({
       workspace,
+      notes,
+      blobs,
       appVersion: app.getVersion(),
       onJoinRequest,
       onEvent: hostEvent,
@@ -258,29 +360,41 @@ function onJoinRequest(req) {
 
 // ------------------------------------------------------------ Verbindungen --
 function workspaceList() {
+  if (!workspace) return [];
   return [
     { id: 'local', kind: 'local', label: workspace.data.name, status: 'online' },
     ...[...remotes.values()].map((r) => ({
       id: r.profile.id, kind: 'remote', label: r.profile.label, hostName: r.profile.hostName,
       host: r.profile.host, port: r.profile.port, status: r.status, error: r.error,
-      fingerprintShort: fpShort(r.profile.fingerprint),
+      fingerprintShort: fpShort(r.profile.fingerprint), cachedAt: r.cachedAt, hasView: !!r.view,
     })),
   ];
 }
 
+function cacheFor(profile) {
+  return new RemoteCache({ dir: path.join(DATA_DIR, 'cache', profile.id), key: keyInfo.key, connId: profile.id });
+}
+
 function startRemote(profile) {
-  const r = new RemoteWorkspace(profile);
+  const r = new RemoteWorkspace(profile, { cache: cacheFor(profile) });
   r.on('status', () => send('ws:list', workspaceList()));
   r.on('snapshot', (view) => send('ws:snapshot', profile.id, view));
   r.on('delta', (d) => send('ws:delta', profile.id, d));
+  r.on('revoked', () => send('ws:snapshot', profile.id, null));
   remotes.set(profile.id, r);
   r.start();
 }
 
+function remoteOf(wsId) {
+  const r = remotes.get(str(wsId, 40));
+  if (!r) throw new Error('Arbeitsbereich nicht gefunden');
+  return r;
+}
+
 // ------------------------------------------------------------------ Fenster --
-function createWindow() {
-  const b = localState.ui.bounds || {};
-  const dark = localState.ui.theme !== 'light';
+function createWindow({ show = true } = {}) {
+  const b = (localState && localState.ui.bounds) || {};
+  const theme = localState ? localState.ui.theme : 'dark';
   win = new BrowserWindow({
     width: b.width || 1440,
     height: b.height || 900,
@@ -288,11 +402,11 @@ function createWindow() {
     minWidth: 960,
     minHeight: 600,
     show: false,
-    backgroundColor: dark ? '#0d0b0a' : '#f6f3ee',
+    backgroundColor: theme !== 'light' ? '#0d0b0a' : '#f6f3ee',
     title: 'Planwerk',
     icon: fs.existsSync(ICON_PATH) ? ICON_PATH : undefined,
     titleBarStyle: 'hidden',
-    titleBarOverlay: overlayFor(localState.ui.theme),
+    titleBarOverlay: overlayFor(theme),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -310,11 +424,12 @@ function createWindow() {
   });
   win.loadURL('app://planwerk/index.html');
   win.once('ready-to-show', () => {
+    if (!show) { ensureTray(); return; }
     if (b.maximized) win.maximize();
     win.show();
   });
   const saveBounds = () => {
-    if (!win || win.isDestroyed() || win.isMinimized()) return;
+    if (!win || win.isDestroyed() || win.isMinimized() || !localState) return;
     localState.ui.bounds = { ...(win.isMaximized() ? localState.ui.bounds || {} : win.getBounds()), maximized: win.isMaximized() };
     saveLocal();
   };
@@ -322,15 +437,16 @@ function createWindow() {
   win.on('move', saveBounds);
   win.on('focus', () => win.flashFrame(false));
   win.on('close', (e) => {
-    // Als Host im Hintergrund weiterlaufen, statt die Verbindung zu kappen.
-    if (!quitting && host && host.running && host.onlineCount() > 0) {
+    // Als Host oder im Hintergrund-Modus weiterlaufen, statt die Verbindung zu kappen.
+    const keep = (host && host.running && host.onlineCount() > 0) || (tray && localState && localState.ui.autostart && localState.ui.autostartHidden);
+    if (!quitting && keep) {
       e.preventDefault();
       win.hide();
       ensureTray();
       if (!localState.ui.trayHint && Notification.isSupported()) {
         localState.ui.trayHint = true;
         saveLocal();
-        new Notification({ title: 'Planwerk läuft weiter', body: 'Geräte sind verbunden. Planwerk bleibt als Host im Infobereich aktiv.' }).show();
+        new Notification({ title: 'Planwerk läuft weiter', body: 'Planwerk bleibt im Infobereich aktiv (Symbol unten rechts).' }).show();
       }
     }
   });
@@ -362,6 +478,11 @@ function createWindow() {
   });
 }
 
+function showWindow() {
+  if (!win) createWindow();
+  else { if (win.isMinimized()) win.restore(); win.show(); win.focus(); }
+}
+
 function overlayFor(theme) {
   return theme === 'light'
     ? { color: '#efeae2', symbolColor: '#3b342d', height: 40 }
@@ -373,14 +494,15 @@ function ensureTray() {
   const img = nativeImage.createFromPath(ICON_PATH);
   tray = new Tray(img.isEmpty() ? nativeImage.createEmpty() : img.resize({ width: 16, height: 16 }));
   tray.setToolTip('Planwerk');
-  tray.on('click', () => { if (win) { win.show(); win.focus(); } else createWindow(); });
+  tray.on('click', showWindow);
   updateTray();
 }
 function updateTray() {
   if (!tray) return;
   const running = host && host.running;
   tray.setContextMenu(Menu.buildFromTemplate([
-    { label: 'Planwerk öffnen', click: () => { if (win) { win.show(); win.focus(); } else createWindow(); } },
+    { label: 'Planwerk öffnen', click: showWindow },
+    { label: 'Aufgabe erfassen…', click: () => { showWindow(); pushIntent({ type: 'quick-add' }); } },
     { type: 'separator' },
     { label: running ? `Host aktiv · ${host.onlineCount()} Gerät(e) verbunden` : 'Host inaktiv', enabled: false },
     { label: 'Host stoppen', enabled: !!running, click: () => stopHost() },
@@ -396,6 +518,21 @@ function openExternalSafe(url) {
   } catch { /* ungültige URL ignorieren */ }
 }
 
+/** Absichten aus Links (planwerk://…) an die Oberfläche geben – nie direkt ausführen. */
+function pushIntent(intent) {
+  if (!intent) return;
+  intents.push(intent);
+  if (intents.length > 10) intents.shift();
+  send('app:intent');
+}
+function intentFromArgv(argv) {
+  for (const a of argv || []) {
+    const i = parseAppUrl(a);
+    if (i) return i;
+  }
+  return null;
+}
+
 // ---------------------------------------------------------------- Sicherheit --
 function hardenSessions() {
   const ses = session.defaultSession;
@@ -407,25 +544,37 @@ function hardenSessions() {
   ses.on('will-download', (e) => e.preventDefault());
   try { ses.setSpellCheckerLanguages(['de-CH', 'de']); } catch { /* je nach System nicht verfügbar */ }
 
+  const headers = (type) => ({
+    'Content-Type': type,
+    'Content-Security-Policy': CSP,
+    'X-Content-Type-Options': 'nosniff',
+    'Cross-Origin-Opener-Policy': 'same-origin',
+    'Referrer-Policy': 'no-referrer',
+    'Cache-Control': 'no-store',
+  });
+
   protocol.handle('app', async (req) => {
     const u = new URL(req.url);
     if (u.host !== 'planwerk') return new Response('Not found', { status: 404 });
     let p = decodeURIComponent(u.pathname);
+    // Bilder aus der verschlüsselten Ablage: /blob/<Arbeitsbereich>/<ID>
+    const bm = p.match(/^\/blob\/([A-Za-z0-9_-]{1,40})\/([A-Za-z0-9_-]{20,64})$/);
+    if (bm) {
+      try {
+        if (!workspace) return new Response('Locked', { status: 423 });
+        const b = bm[1] === 'local' ? blobs.get(bm[2]) : await remoteOf(bm[1]).getBlob(bm[2]);
+        if (!IMAGE_MIME.test(b.mime)) return new Response('Forbidden', { status: 403 });
+        return new Response(b.data, { headers: { ...headers(b.mime), 'Cache-Control': 'private, max-age=3600' } });
+      } catch {
+        return new Response('Not found', { status: 404 });
+      }
+    }
     if (p === '/' || p === '') p = '/index.html';
     const file = path.normalize(path.join(RENDERER_DIR, p));
     if (!file.startsWith(RENDERER_DIR + path.sep)) return new Response('Forbidden', { status: 403 });
     try {
       const data = await fs.promises.readFile(file);
-      return new Response(data, {
-        headers: {
-          'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream',
-          'Content-Security-Policy': CSP,
-          'X-Content-Type-Options': 'nosniff',
-          'Cross-Origin-Opener-Policy': 'same-origin',
-          'Referrer-Policy': 'no-referrer',
-          'Cache-Control': 'no-store',
-        },
-      });
+      return new Response(data, { headers: headers(MIME[path.extname(file).toLowerCase()] || 'application/octet-stream') });
     } catch {
       return new Response('Not found', { status: 404 });
     }
@@ -452,39 +601,84 @@ function isTrusted(event) {
     return false;
   }
 }
-function handle(channel, fn) {
+function handle(channel, fn, { whenLocked = false } = {}) {
   ipcMain.handle(channel, async (event, ...args) => {
     if (!isTrusted(event)) return { ok: false, error: 'Nicht erlaubt' };
+    if (locked && !whenLocked) return { ok: false, error: 'Daten sind gesperrt' };
     try {
       return { ok: true, value: await fn(...args) };
     } catch (e) {
-      if (!(e instanceof OpError)) console.error(channel, e);
+      if (!(e instanceof OpError) && !e.userFacing) console.error(channel, e);
       return { ok: false, error: e && e.message ? e.message : 'Unbekannter Fehler' };
     }
   });
 }
 const str = (v, max = 200) => (typeof v === 'string' ? v.slice(0, max) : '');
+const bytes = (v, max) => {
+  if (!(v instanceof Uint8Array) || v.length > max) throw new Error('Ungültige Daten');
+  return v;
+};
+const userError = (msg) => Object.assign(new Error(msg), { userFacing: true });
 
-function registerIpc() {
-  handle('app:info', () => ({
+function recoveryStatus() {
+  const w = readRecoveryWrap();
+  return { set: !!w && !!keyInfo && w.keyId === keys.keyId(keyInfo.key), createdAt: w ? w.createdAt : null };
+}
+
+function appInfo() {
+  return {
     version: app.getVersion(),
-    portable: !!PORTABLE_FILE,
-    exePath: PORTABLE_FILE,
+    variant: VARIANT,
+    portable: VARIANT === 'portable',
+    exePath: EXE_PATH,
     dataDir: DATA_DIR,
     portableData: !!(PORTABLE_DIR && DATA_DIR.startsWith(PORTABLE_DIR)),
-    keyProtected: keyInfo.protected,
+    keyProtected: keyInfo ? keyInfo.protected : false,
     platform: process.platform,
     repo: config.UPDATE_REPO,
     hostname: os.hostname(),
-    ui: localState.ui,
-    connections: localState.connections.length,
-  }));
+    locked,
+    ui: localState ? localState.ui : defaultLocal().ui,
+    connections: localState ? localState.connections.length : 0,
+    recovery: keyInfo && !locked ? recoveryStatus() : null,
+    warnings: storage ? storage.warnings : [],
+    siblingFolders: siblingDataFolders(),
+  };
+}
+
+/** Datenordner anderer PCs im portablen Ordner «Planwerk-Daten» (für die Wiederherstellung). */
+function siblingDataFolders() {
+  const base = PORTABLE_DIR && path.join(PORTABLE_DIR, 'Planwerk-Daten');
+  if (!base) return [];
+  try {
+    return fs.readdirSync(base)
+      .map((d) => path.join(base, d))
+      .filter((d) => d !== DATA_DIR && hasData(d) && fs.existsSync(path.join(d, 'key-recovery.json')))
+      .map((d) => ({ path: d, name: path.basename(d) }));
+  } catch { return []; }
+}
+
+function registerIpc() {
+  handle('app:info', appInfo, { whenLocked: true });
+  handle('app:intents', () => intents.splice(0));
   handle('ui:set', (patch) => {
-    const allowed = ['theme', 'autoUpdate', 'onboarded', 'sidebar', 'hideDone', 'lastRoute', 'density'];
+    const allowed = ['theme', 'autoUpdate', 'onboarded', 'sidebar', 'hideDone', 'lastRoute', 'density', 'images', 'elektro', 'recoveryHint'];
     for (const k of Object.keys(patch || {})) if (allowed.includes(k)) localState.ui[k] = patch[k];
+    if (localState.ui.images && typeof localState.ui.images === 'object') {
+      const im = localState.ui.images;
+      localState.ui.images = { autoCompress: im.autoCompress !== false, maxPx: [1600, 1920, 2560, 4096].includes(im.maxPx) ? im.maxPx : 2560 };
+    }
     if (patch && patch.theme && win) {
       try { win.setTitleBarOverlay(overlayFor(patch.theme)); } catch { /* nicht unterstützt */ }
     }
+    saveLocal();
+    return localState.ui;
+  });
+  handle('system:set', (patch) => {
+    const p = patch || {};
+    if (p.autostart !== undefined) localState.ui.autostart = p.autostart === true;
+    if (p.autostartHidden !== undefined) localState.ui.autostartHidden = p.autostartHidden === true;
+    applyAutostart();
     saveLocal();
     return localState.ui;
   });
@@ -497,9 +691,92 @@ function registerIpc() {
   });
   handle('ws:op', async (wsId, op) => {
     if (wsId === 'local') return workspace.apply(op, workspace.ownerActor()).result;
-    const r = remotes.get(str(wsId, 40));
-    if (!r) throw new Error('Arbeitsbereich nicht gefunden');
-    return r.op(op);
+    return remoteOf(wsId).op(op);
+  });
+  handle('templates:builtin', () => builtinList());
+
+  // ----- Notizen (Echtzeit)
+  handle('note:open', async (wsId, noteId) => {
+    const nid = str(noteId, 40);
+    if (wsId === 'local') {
+      const note = workspace.data.notes[nid];
+      if (!note) throw new Error('Notiz nicht gefunden');
+      const state = notes.subscribe(nid, 'local', {
+        update: (u) => send('note:update', 'local', nid, u),
+        awareness: (u) => send('note:awareness', 'local', nid, u),
+        reset: (why) => send('note:reset', 'local', nid, why),
+      });
+      return { state, live: true };
+    }
+    const r = remoteOf(wsId);
+    const res = await r.openNote(nid, {
+      update: (u) => send('note:update', r.profile.id, nid, u),
+      state: (s) => send('note:update', r.profile.id, nid, s),
+      awareness: (u) => send('note:awareness', r.profile.id, nid, u),
+      reset: (why) => send('note:reset', r.profile.id, nid, why),
+    });
+    return res;
+  });
+  handle('note:close', (wsId, noteId) => {
+    const nid = str(noteId, 40);
+    if (wsId === 'local') notes.unsubscribe(nid, 'local');
+    else { const r = remotes.get(str(wsId, 40)); if (r) r.closeNote(nid); }
+    return true;
+  });
+  handle('note:update', (wsId, noteId, update) => {
+    const nid = str(noteId, 40);
+    const u = bytes(update, 2 * 1024 * 1024);
+    if (wsId === 'local') {
+      const r = notes.apply(nid, u, workspace.ownerActor(), 'local');
+      if (!r.ok) throw userError(r.reason);
+      return true;
+    }
+    remoteOf(wsId).noteUpdate(nid, u);
+    return true;
+  });
+  handle('note:awareness', (wsId, noteId, update) => {
+    const nid = str(noteId, 40);
+    const u = bytes(update, 64 * 1024);
+    if (wsId === 'local') notes.awareness(nid, u, 'local');
+    else { const r = remotes.get(str(wsId, 40)); if (r) r.noteAwareness(nid, u); }
+    return true;
+  });
+
+  // ----- Dateien (Bilder & Anhänge)
+  handle('blob:put', async (wsId, data, mime) => {
+    const buf = Buffer.from(bytes(data, 100 * 1024 * 1024));
+    const m = /^[a-z0-9.+-]{1,60}\/[a-z0-9.+-]{1,80}$/i.test(str(mime, 150)) ? str(mime, 150).toLowerCase() : 'application/octet-stream';
+    if (wsId === 'local') return blobs.put(buf, m);
+    return remoteOf(wsId).putBlob(buf, m);
+  });
+  const getBlob = (wsId, id) => {
+    if (!BlobStore.validId(id)) throw new Error('Datei ungültig');
+    return wsId === 'local' ? blobs.get(id) : remoteOf(wsId).getBlob(id);
+  };
+  handle('attachment:open', async (wsId, a) => {
+    const att = a || {};
+    if (attachments.isDangerous(att.name)) {
+      throw userError('Programme und Skripte werden aus Sicherheitsgründen nicht direkt geöffnet. Nutze «Speichern unter…», wenn du der Datei vertraust.');
+    }
+    const view = wsId === 'local' ? null : remoteOf(wsId).view;
+    const myId = wsId === 'local' ? workspace.data.owner.id : (view && view.me ? view.me.id : null);
+    const b = await getBlob(wsId, str(att.blob, 64));
+    const file = attachments.writeTemp(b.data, str(att.name, 200), { foreign: att.addedBy !== myId });
+    const err = await shell.openPath(file);
+    if (err) throw userError(`Datei konnte nicht geöffnet werden: ${err}`);
+    return true;
+  });
+  handle('attachment:save', async (wsId, a) => {
+    const att = a || {};
+    const name = attachments.safeName(str(att.name, 200));
+    const res = await dialog.showSaveDialog(win, { title: 'Anhang speichern', defaultPath: path.join(app.getPath('downloads'), name) });
+    if (res.canceled || !res.filePath) return null;
+    const b = await getBlob(wsId, str(att.blob, 64));
+    fs.writeFileSync(res.filePath, b.data);
+    const view = wsId === 'local' ? null : remoteOf(wsId).view;
+    const myId = wsId === 'local' ? workspace.data.owner.id : (view && view.me ? view.me.id : null);
+    if (att.addedBy !== myId || attachments.isDangerous(name)) attachments.markFromInternet(res.filePath);
+    return res.filePath;
   });
 
   handle('profile:set', (p) => {
@@ -601,6 +878,8 @@ function registerIpc() {
   handle('conn:remove', (id) => {
     const r = remotes.get(id);
     if (r) { r.stop(); remotes.delete(id); }
+    const profile = localState.connections.find((c) => c.id === id);
+    if (profile) cacheFor(profile).wipe();
     localState.connections = localState.connections.filter((c) => c.id !== id);
     localStore.saveNow(localState);
     send('ws:list', workspaceList());
@@ -612,7 +891,86 @@ function registerIpc() {
     return true;
   });
 
-  // ----- Sicherung
+  // ----- Wiederherstellungsschlüssel
+  handle('recovery:begin', () => {
+    const { code, bytes: b } = keys.newRecoveryCode();
+    pendingRecovery = { code, bytes: b, at: Date.now() };
+    const positions = [];
+    while (positions.length < 3) { const n = crypto.randomInt(8); if (!positions.includes(n)) positions.push(n); }
+    pendingRecovery.positions = positions.sort((a, b2) => a - b2);
+    return { code, positions: pendingRecovery.positions };
+  });
+  handle('recovery:copy', () => {
+    if (!pendingRecovery) throw new Error('Kein Schlüssel offen');
+    const code = pendingRecovery.code;
+    clipboard.writeText(code);
+    setTimeout(() => { if (clipboard.readText() === code) clipboard.clear(); }, 60 * 1000);
+    return true;
+  });
+  handle('recovery:confirm', (answers) => {
+    if (!pendingRecovery || Date.now() - pendingRecovery.at > 30 * 60 * 1000) throw new Error('Bitte neu beginnen.');
+    const list = Array.isArray(answers) ? answers : [];
+    for (const n of pendingRecovery.positions) {
+      const a = list.find((x) => x && x.pos === n);
+      if (!a || keys.normalizeGroup(a.value) !== keys.codeGroup(pendingRecovery.code, n)) {
+        throw userError(`Gruppe ${n + 1} stimmt nicht. Prüfe deine Notiz und versuche es nochmals.`);
+      }
+    }
+    const old = readRecoveryWrap();
+    if (old) fs.copyFileSync(RECOVERY_FILE(), path.join(DATA_DIR, `key-recovery-alt-${Date.now()}.json`));
+    writeAtomic(RECOVERY_FILE(), Buffer.from(JSON.stringify(keys.wrapKey(keyInfo.key, pendingRecovery.bytes), null, 2)));
+    pendingRecovery = null;
+    // Sofort eine Sicherung mit dem neuen Schlüssel ablegen
+    storage.backupDaily(true);
+    return recoveryStatus();
+  });
+  handle('recovery:cancel', () => { pendingRecovery = null; return true; });
+
+  // ----- Wiederherstellen (anderer PC / Sicherung)
+  handle('restore:pick', async (kind) => {
+    let target;
+    if (kind === 'folder') {
+      const r = await dialog.showOpenDialog(win, { title: 'Datenordner des alten PCs wählen', properties: ['openDirectory'] });
+      if (r.canceled || !r.filePaths[0]) return null;
+      target = r.filePaths[0];
+    } else if (kind === 'sibling') {
+      target = null;
+    } else {
+      const r = await dialog.showOpenDialog(win, { title: 'Sicherung wählen', filters: [{ name: 'Planwerk-Sicherung', extensions: ['sbk', 'planwerk'] }], properties: ['openFile'] });
+      if (r.canceled || !r.filePaths[0]) return null;
+      target = r.filePaths[0];
+    }
+    return describeRestoreSource(target);
+  }, { whenLocked: true });
+  handle('restore:describe', (p) => describeRestoreSource(str(p, 2000)), { whenLocked: true });
+  handle('restore:run', async (p, secret) => {
+    await restoreFrom(str(p, 2000), str(secret, 500));
+    return true;
+  }, { whenLocked: true });
+
+  handle('recovery:unlock', async (code) => {
+    if (!locked) return true;
+    const wrap = readRecoveryWrap();
+    if (!wrap) throw userError('In diesem Datenordner gibt es keinen Wiederherstellungsschlüssel.');
+    const key = keys.unwrapKey(wrap, str(code, 200));
+    storeKey(key);
+    await unlockAndStart();
+    return true;
+  }, { whenLocked: true });
+  handle('recovery:fresh', async () => {
+    const r = await dialog.showMessageBox(win, {
+      type: 'warning', buttons: ['Abbrechen', 'Neu beginnen'], defaultId: 0, cancelId: 0,
+      title: 'Neu beginnen', message: 'Mit leeren Daten neu beginnen?',
+      detail: `Der bisherige Datenordner wird nicht gelöscht, sondern umbenannt:\n${DATA_DIR}-alt-…\nMit dem Wiederherstellungsschlüssel kannst du ihn später noch öffnen.`,
+    });
+    if (r.response !== 1) return false;
+    fs.renameSync(DATA_DIR, `${DATA_DIR}-alt-${Date.now()}`);
+    await unlockAndStart();
+    return true;
+  }, { whenLocked: true });
+  handle('app:quit', () => { quitting = true; app.quit(); return true; }, { whenLocked: true });
+
+  // ----- Sicherung (Passwort)
   handle('backup:export', async (password) => {
     const day = new Date().toISOString().slice(0, 10);
     const res = await dialog.showSaveDialog(win, {
@@ -621,10 +979,10 @@ function registerIpc() {
       filters: [{ name: 'Planwerk-Sicherung', extensions: ['planwerk'] }],
     });
     if (res.canceled || !res.filePath) return null;
-    workspaceStore.flush();
+    if (notes) notes.flushAll();
+    storage.flush();
     const { invites, ...ws } = workspace.data;
-    const payload = { kind: 'planwerk-backup', version: 1, exportedAt: Date.now(), workspace: { ...ws, invites: {} }, hostCert: localState.hostCert };
-    writeAtomic(res.filePath, exportEncrypt(payload, str(password, 500)));
+    writeExport(res.filePath, { workspace: { ...ws, invites: {} }, hostCert: localState.hostCert }, blobs, str(password, 500));
     return res.filePath;
   });
   handle('backup:import', async (password) => {
@@ -634,36 +992,51 @@ function registerIpc() {
       properties: ['openFile'],
     });
     if (res.canceled || !res.filePaths[0]) return null;
-    const buf = fs.readFileSync(res.filePaths[0]);
-    if (buf.length > 512 * 1024 * 1024) throw new Error('Datei zu gross');
-    const payload = exportDecrypt(buf, str(password, 500));
+    const incoming = [];
+    const payload = readExport(res.filePaths[0], str(password, 500), (id, data, mime) => incoming.push({ id, data, mime }));
     if (!payload || payload.kind !== 'planwerk-backup' || !payload.workspace || !payload.workspace.projects) {
       throw new Error('Die Datei enthält keine gültige Sicherung.');
     }
     const confirm = await dialog.showMessageBox(win, {
-      type: 'warning',
-      buttons: ['Abbrechen', 'Wiederherstellen'],
-      defaultId: 0,
-      cancelId: 0,
-      title: 'Sicherung wiederherstellen',
-      message: 'Aktuelle Daten durch die Sicherung ersetzen?',
-      detail: 'Der aktuelle Stand wird vorher automatisch im Ordner «backups» abgelegt.',
+      type: 'warning', buttons: ['Abbrechen', 'Wiederherstellen'], defaultId: 0, cancelId: 0,
+      title: 'Sicherung wiederherstellen', message: 'Aktuelle Daten durch die Sicherung ersetzen?',
+      detail: 'Der aktuelle Stand wird vorher automatisch als Sicherung abgelegt.',
     });
     if (confirm.response !== 1) return null;
-    workspaceStore.flush();
-    fs.mkdirSync(path.join(DATA_DIR, 'backups'), { recursive: true });
-    fs.copyFileSync(path.join(DATA_DIR, 'workspace.sbx'), path.join(DATA_DIR, 'backups', `vor-wiederherstellung-${Date.now()}.sbx`));
-    const wasRunning = host && host.running;
-    if (wasRunning) await stopHost({ remember: false });
-    workspace.data = repairWorkspace(payload.workspace);
-    if (payload.hostCert && payload.hostCert.key && payload.hostCert.cert) localState.hostCert = payload.hostCert;
-    workspaceStore.saveNow(workspace.data);
-    localStore.saveNow(localState);
-    if (wasRunning) await startHost();
-    send('ws:reset');
+    const data = payload.workspace;
+    if (payload.version === 1) migrateLegacy(data, keyInfo.key);
+    repairWorkspace(data);
+    const store = new BlobStore({ dir: path.join(DATA_DIR, 'blobs'), key: keyInfo.key, salt: data.blobSalt });
+    for (const b of incoming) store.put(b.data, b.mime, BlobStore.validId(b.id) ? b.id : null);
+    await replaceWorkspace(data, payload.hostCert);
     return res.filePaths[0];
   });
   handle('backup:openFolder', () => shell.openPath(DATA_DIR));
+  handle('backup:list', () => storage.listBackups().map((f) => ({ file: f, name: path.basename(f), size: fs.statSync(f).size })));
+
+  // ----- Verknüpfungen
+  handle('integrations:status', () => integrations.status());
+  handle('integrations:enable', (kind, opts) => {
+    const k = str(kind, 10);
+    const st = integrations.enable(k, k === 'zenit' && opts ? { onlyMine: opts.onlyMine === true } : {});
+    if (k === 'mail') registerProtocol(true);
+    return st;
+  });
+  handle('integrations:disable', (kind) => {
+    const k = str(kind, 10);
+    const st = integrations.disable(k);
+    if (k === 'mail') registerProtocol(false);
+    return st;
+  });
+  handle('integrations:renew', (kind) => integrations.renew(str(kind, 10)));
+  handle('integrations:copyCode', (kind) => {
+    const code = integrations.code(str(kind, 10));
+    clipboard.writeText(code);
+    setTimeout(() => { if (clipboard.readText() === code) clipboard.clear(); }, 2 * 60 * 1000);
+    return true;
+  });
+  handle('integrations:orbitTimes', () => integrations.orbitTimes);
+  handle('integrations:openFolder', () => { fs.mkdirSync(integrations.dir, { recursive: true }); return shell.openPath(integrations.dir); });
 
   // ----- Updates
   handle('update:state', () => updater.state);
@@ -680,6 +1053,103 @@ function registerIpc() {
   handle('shell:open', (url) => { openExternalSafe(str(url, 2000)); return true; });
 }
 
+// ------------------------------------------------------- Wiederherstellung --
+function describeRestoreSource(p) {
+  if (!p) return null;
+  const st = fs.statSync(p);
+  if (st.isDirectory()) {
+    if (!hasData(p)) throw userError('In diesem Ordner liegen keine Planwerk-Daten.');
+    const wrap = readRecoveryWrap(p);
+    if (!wrap) throw userError('Für diesen Datenordner wurde kein Wiederherstellungsschlüssel eingerichtet.');
+    return { path: p, kind: 'folder', name: path.basename(p), needs: 'code', modified: st.mtimeMs };
+  }
+  if (p.toLowerCase().endsWith('.planwerk')) return { path: p, kind: 'export', name: path.basename(p), needs: 'password', modified: st.mtimeMs };
+  const buf = Buffer.alloc(Math.min(st.size, 70 * 1024));
+  const fd = fs.openSync(p, 'r');
+  try { fs.readSync(fd, buf, 0, buf.length, 0); } finally { fs.closeSync(fd); }
+  const { header } = readBundleHeader(Buffer.concat([buf, Buffer.alloc(64)]));
+  if (!header.recovery) throw userError('Diese Sicherung wurde ohne Wiederherstellungsschlüssel erstellt und lässt sich nur auf dem ursprünglichen PC öffnen.');
+  return { path: p, kind: 'bundle', name: path.basename(p), needs: 'code', createdAt: header.createdAt, counts: header.counts, workspace: header.name };
+}
+
+/**
+ * Stellt Daten aus einem fremden Datenordner oder einer Sicherung wieder her.
+ * Der Schlüssel der Quelle wird übernommen – dadurch bleiben Bilder und
+ * Anhänge ohne Umschlüsseln lesbar. Der bisherige Stand bleibt als Ordner
+ * «…-vor-wiederherstellung-…» erhalten.
+ */
+async function restoreFrom(p, secret) {
+  const src = describeRestoreSource(p);
+  if (!src) throw new Error('Keine Quelle gewählt');
+  if (src.kind === 'export') {
+    if (locked) throw userError('Passwort-Sicherungen bitte nach dem Start unter «Daten & Sicherheit» wiederherstellen.');
+    throw userError('Passwort-Sicherungen bitte über «Sicherung wiederherstellen» öffnen.');
+  }
+  let key;
+  let data;
+  let wrap;
+  if (src.kind === 'folder') {
+    wrap = readRecoveryWrap(p);
+    key = keys.unwrapKey(wrap, secret);
+    data = readFolder(p, key);
+  } else {
+    const r = readBundle(p, { unlock: (h) => { wrap = h.recovery; return keys.unwrapKey(h.recovery, secret); } });
+    key = r.key;
+    data = r.data;
+  }
+  const srcRoot = src.kind === 'folder' ? p : path.dirname(path.dirname(p));
+  // Bisherigen Stand beiseitelegen (nichts wird gelöscht)
+  for (const r of remotes.values()) r.stop();
+  remotes.clear();
+  if (host) { await host.stop(); host = null; }
+  if (notes) notes.flushAll();
+  if (storage) storage.flush();
+  if (localStore) localStore.flush();
+  const aside = `${DATA_DIR}-vor-wiederherstellung-${Date.now()}`;
+  if (fs.existsSync(DATA_DIR)) fs.renameSync(DATA_DIR, aside);
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  // Dateien (Bilder/Anhänge) der Quelle übernehmen – lag die Quelle im bisherigen Ordner, ist sie jetzt unter «aside»
+  const rel = path.relative(DATA_DIR, srcRoot);
+  const movedRoot = !rel.startsWith('..') && !path.isAbsolute(rel) ? path.join(aside, rel) : srcRoot;
+  const srcBlobs = path.join(movedRoot, 'blobs');
+  if (fs.existsSync(srcBlobs)) fs.cpSync(srcBlobs, path.join(DATA_DIR, 'blobs'), { recursive: true });
+  // Lokale Einstellungen (Verbindungen, Host-Zertifikat) bleiben vom bisherigen Ordner
+  if (fs.existsSync(path.join(aside, 'local.sbx')) && keyInfo) {
+    try {
+      const oldLocal = new SecureStore({ file: path.join(aside, 'local.sbx'), key: keyInfo.key, name: 'local' }).load(defaultLocal);
+      new SecureStore({ file: path.join(DATA_DIR, 'local.sbx'), key, name: 'local' }).saveNow(oldLocal);
+    } catch { /* dann eben Standard */ }
+  }
+  storeKey(key);
+  writeAtomic(RECOVERY_FILE(), Buffer.from(JSON.stringify(wrap, null, 2)));
+  const st = new WorkspaceStorage({ dir: DATA_DIR, key, recoveryWrap: () => wrap });
+  st.data = repairWorkspace(data);
+  st.writeAll();
+  await unlockAndStart({ reload: true });
+}
+
+async function replaceWorkspace(data, hostCert) {
+  if (notes) notes.flushAll();
+  storage.backupDaily(true);
+  const wasRunning = host && host.running;
+  if (wasRunning) await stopHost({ remember: false });
+  workspace.data = repairWorkspace(data);
+  if (hostCert && hostCert.key && hostCert.cert) localState.hostCert = hostCert;
+  blobs = new BlobStore({ dir: path.join(DATA_DIR, 'blobs'), key: keyInfo.key, salt: workspace.data.blobSalt });
+  storage.replaceAll(workspace.data);
+  notes.setWorkspace(workspace);
+  if (host) { host.blobs = blobs; host.workspace = workspace; }
+  localStore.saveNow(localState);
+  if (wasRunning) await startHost();
+  send('ws:reset');
+}
+
+async function unlockAndStart({ reload = true } = {}) {
+  initData();
+  startServices();
+  if (win && reload) win.webContents.reload();
+}
+
 // ------------------------------------------------------------------ Updates --
 function initUpdater() {
   const updaterSession = session.fromPartition('sphere-updater', { cache: false });
@@ -689,13 +1159,47 @@ function initUpdater() {
     currentVersion: app.getVersion(),
     publicKeyPem: UPDATE_KEY,
     workDir: path.join(app.getPath('temp'), 'planwerk-update'),
-    exePath: PORTABLE_FILE,
+    stateFile: path.join(app.getPath('userData'), 'update-state.json'),
+    exePath: EXE_PATH,
+    variant: VARIANT,
     fetchImpl: (url, init) => updaterSession.fetch(url, init),
   });
   updater.on('state', (s) => send('update:state', s));
-  const auto = () => { if (localState.ui.autoUpdate !== false) updater.check(); };
+  updater.restore();
+  const auto = () => { if (!localState || localState.ui.autoUpdate !== false) updater.check(); };
   setTimeout(auto, 10000);
   setInterval(auto, config.UPDATE_INTERVAL_MS);
+}
+
+/**
+ * Liegt schon ein geprüftes Update bereit (z. B. weil der PC mit offenem
+ * Planwerk heruntergefahren wurde), wird es jetzt installiert – bevor das
+ * Fenster erscheint. Gibt true zurück, wenn Planwerk dafür beendet wird.
+ */
+function installPendingAtStart() {
+  if (!updater || updater.state.status !== 'ready' || !localState || localState.ui.autoUpdate === false) return false;
+  // Ist diese Version schon einmal gescheitert, nicht beim Start blockieren – dann nur noch beim Beenden.
+  if (updater.state.failed && updater.state.failed.version === updater.state.version) return false;
+  if (!updater.install({ relaunch: true })) return false;
+  quitting = true;
+  app.quit();
+  return true;
+}
+
+// ------------------------------------------------------- System-Funktionen --
+function applyAutostart() {
+  if (VARIANT === 'dev' || !EXE_PATH || process.platform !== 'win32') return;
+  try {
+    app.setLoginItemSettings({ openAtLogin: !!localState.ui.autostart, path: EXE_PATH, args: ['--autostart'] });
+  } catch { /* nicht verfügbar */ }
+}
+
+function registerProtocol(on) {
+  if (VARIANT === 'dev' || !EXE_PATH) return;
+  try {
+    if (on) app.setAsDefaultProtocolClient('planwerk', EXE_PATH, []);
+    else app.removeAsDefaultProtocolClient('planwerk', EXE_PATH, []);
+  } catch { /* nicht verfügbar */ }
 }
 
 /**
@@ -705,61 +1209,132 @@ function initUpdater() {
  * Häkchen «Zulassen» in den Dateieigenschaften. Updates haben diese Markierung nie.
  */
 function clearMarkOfTheWeb() {
-  if (process.platform !== 'win32' || !PORTABLE_FILE) return;
-  try { fs.unlinkSync(`${PORTABLE_FILE}:Zone.Identifier`); } catch { /* keine Markierung vorhanden */ }
+  if (process.platform !== 'win32' || !PORTABLE_FILE) return false;
+  try { fs.unlinkSync(`${PORTABLE_FILE}:Zone.Identifier`); return true; } catch { return false; }
+}
+
+function startConnections() {
+  for (const r of remotes.values()) r.stop();
+  remotes.clear();
+  for (const profile of localState.connections) startRemote(profile);
+  if (host) { host.stop(); host = null; }
+  if (workspace.data.settings.hostEnabled) {
+    startHost().catch((e) => hostEvent({ type: 'error', message: e.message }));
+  }
+}
+
+function startServices() {
+  startConnections();
+  if (servicesStarted) { if (integrations) integrations.writeNow(); return; }
+  servicesStarted = true;
+  integrations = new Integrations({
+    getSettings: () => localState.integrations,
+    saveSettings: (s) => { localState.integrations = s; localStore.saveNow(localState); },
+    getData: () => (workspace ? workspace.data : null),
+    onChange: (evt) => send('integrations:changed', evt),
+  });
+  integrations.writeNow();
+  if (integrations.settings().mail.enabled) registerProtocol(true);
+  applyAutostart();
+  // Sicherheitsnetz: regelmässig alles mit der Platte abgleichen
+  setInterval(() => { try { storage.verifyAll(); } catch (e) { console.error(e); } }, 10 * 60 * 1000);
+  setTimeout(() => { try { blobGc(); } catch (e) { console.error(e); } }, 2 * 60 * 1000);
+  setInterval(() => { try { blobGc(); } catch (e) { console.error(e); } }, 24 * 60 * 60 * 1000);
+  attachments.cleanupTemp();
+}
+
+// ---------------------------------------------------------------- Selbsttest --
+async function runSelftest(outFile) {
+  const result = { app: 'planwerk', version: app.getVersion(), variant: VARIANT, exe: EXE_PATH, checks: {}, ok: false };
+  const check = async (name, fn) => {
+    try { result.checks[name] = { ok: true, ...(await fn() || {}) }; } catch (e) { result.checks[name] = { ok: false, error: e.message }; }
+  };
+  await check('markOfTheWeb', () => {
+    const removed = clearMarkOfTheWeb();
+    const still = PORTABLE_FILE ? fs.existsSync(`${PORTABLE_FILE}:Zone.Identifier`) : false;
+    if (still) throw new Error('Markierung noch vorhanden');
+    return { removed, portable: !!PORTABLE_FILE };
+  });
+  await check('dpapi', () => {
+    if (process.platform === 'win32' && !safeStorage.isEncryptionAvailable()) throw new Error('DPAPI nicht verfügbar');
+    if (!safeStorage.isEncryptionAvailable()) return { skipped: true };
+    const k = crypto.randomBytes(32).toString('base64');
+    if (safeStorage.decryptString(safeStorage.encryptString(k)) !== k) throw new Error('DPAPI-Rundlauf fehlgeschlagen');
+    return {};
+  });
+  await check('storage', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pw-selftest-'));
+    try {
+      const key = crypto.randomBytes(32);
+      const { code, bytes: cb } = keys.newRecoveryCode();
+      const wrap = keys.wrapKey(key, cb);
+      const st = new WorkspaceStorage({ dir, key, recoveryWrap: () => wrap });
+      const { data } = st.load(() => createWorkspaceData('Test'));
+      repairWorkspace(data);
+      const bs = new BlobStore({ dir: path.join(dir, 'blobs'), key, salt: data.blobSalt });
+      const id = bs.put(Buffer.from('Planwerk'), 'text/plain');
+      if (bs.get(id).data.toString() !== 'Planwerk') throw new Error('Dateiablage');
+      const bundle = st.backupDaily(true);
+      const back = readBundle(bundle, { unlock: (h) => keys.unwrapKey(h.recovery, code) });
+      if (Object.keys(back.data.projects).length < 2) throw new Error('Sicherung');
+      return { files: fs.readdirSync(dir).length };
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+  await check('powershell', () => {
+    if (process.platform !== 'win32') return { skipped: true };
+    const ps = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    if (!fs.existsSync(ps)) throw new Error('PowerShell fehlt');
+    return {};
+  });
+  await check('renderer', () => {
+    if (!fs.existsSync(path.join(RENDERER_DIR, 'index.html'))) throw new Error('Oberfläche fehlt');
+    return {};
+  });
+  result.ok = Object.values(result.checks).every((c) => c.ok);
+  try { if (outFile) fs.writeFileSync(outFile, JSON.stringify(result, null, 2)); else console.log(JSON.stringify(result, null, 2)); } catch { /* egal */ }
+  app.exit(result.ok ? 0 : 1);
 }
 
 // ---------------------------------------------------------------- Lebenszyklus --
-app.on('second-instance', () => {
-  if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); }
+app.on('second-instance', (_e, argv) => {
+  showWindow();
+  pushIntent(intentFromArgv(argv));
 });
 
 app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
+  if (SELFTEST !== null) { await runSelftest(SELFTEST); return; }
   clearMarkOfTheWeb();
   try {
     initData();
   } catch (e) {
-    const r = dialog.showMessageBoxSync({
-      type: 'error',
-      title: 'Planwerk',
-      message: 'Die Daten konnten nicht entschlüsselt werden.',
-      detail: `${e.message}\n\nDas passiert, wenn der Datenordner von einem anderen Windows-Konto oder PC stammt. Nutze dort «Sicherung exportieren» und hier «Sicherung wiederherstellen».\n\nDatenordner: ${DATA_DIR}`,
-      buttons: ['Beenden', 'Neu beginnen (alte Daten beiseitelegen)'],
-      defaultId: 0,
-      cancelId: 0,
-    });
-    if (r === 1) {
-      fs.renameSync(DATA_DIR, `${DATA_DIR}-alt-${Date.now()}`);
-      initData();
-    } else {
-      app.exit(1);
-      return;
-    }
+    locked = { reason: e.code === 'KEY' ? 'key' : 'error', message: e.message, hasRecovery: !!readRecoveryWrap(), dataDir: DATA_DIR };
+    if (e.code !== 'KEY') console.error(e);
   }
   hardenSessions();
   registerIpc();
   initUpdater();
-  createWindow();
-  for (const profile of localState.connections) startRemote(profile);
-  if (workspace.data.settings.hostEnabled) {
-    startHost().catch((e) => hostEvent({ type: 'error', message: e.message }));
-  }
+  if (!locked && installPendingAtStart()) return;
+  pushIntent(intentFromArgv(process.argv));
+  createWindow({ show: !(AUTOSTART && localState && localState.ui.autostartHidden) || !!locked });
+  if (!locked) startServices();
   powerMonitor.on('resume', () => { for (const r of remotes.values()) r.reconnectNow(); });
 });
 
 app.on('window-all-closed', () => {
-  if (!(host && host.running && tray)) app.quit();
+  if (!(tray && ((host && host.running) || (localState && localState.ui.autostart)))) app.quit();
 });
 
 app.on('before-quit', () => {
   quitting = true;
-  try { workspaceStore && workspaceStore.flush(); } catch (e) { console.error(e); }
-  try { localStore && localStore.flush(); } catch (e) { console.error(e); }
+  try { if (notes) notes.flushAll(); } catch (e) { console.error(e); }
+  try { if (storage) storage.verifyAll(); } catch (e) { console.error(e); }
+  try { if (localStore) localStore.flush(); } catch (e) { console.error(e); }
   for (const r of remotes.values()) r.stop();
   if (host) host.stop();
+  if (integrations) integrations.close();
   // Heruntergeladenes Update beim Beenden still installieren.
-  if (updater && updater.state.status === 'ready' && localState.ui.autoUpdate !== false) {
+  if (updater && updater.state.status === 'ready' && localState && localState.ui.autoUpdate !== false && updater.autoInstallAllowed()) {
     updater.install({ relaunch: false });
   }
 });

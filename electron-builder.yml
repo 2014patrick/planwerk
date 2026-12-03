@@ -30,6 +30,8 @@ win:
   target:
     - target: portable
       arch: [x64]
+    - target: nsis
+      arch: [x64]
   icon: build/icon.ico
   legalTrademarks: Sphere Interactive
   # Kein Code-Signing-Zertifikat vorhanden: nur Signatur überspringen,
@@ -42,3 +44,21 @@ portable:
   unpackDirName: Planwerk
   splashImage: build/splash.bmp
   requestExecutionLevel: user
+
+# Installer (wie bei Orbit und Zenit): pro Benutzer, ohne Administratorrechte,
+# nach %LOCALAPPDATA%\Programs\Planwerk, mit Startmenü- und Desktop-Verknüpfung.
+# Die Deinstallation lässt die Daten stehen.
+nsis:
+  oneClick: true
+  perMachine: false
+  allowElevation: false
+  artifactName: Planwerk-Setup-${version}.${ext}
+  shortcutName: Planwerk
+  uninstallDisplayName: Planwerk
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  deleteAppDataOnUninstall: false
+  runAfterFinish: true
+  differentialPackage: false
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico

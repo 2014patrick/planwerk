@@ -1,9 +1,9 @@
 import { useMemo, useState } from 'react';
-import { CalendarCheck2, CalendarRange, Plus, PartyPopper, Tags, Tag, Pencil, Trash2, Check, X, ArrowRight } from 'lucide-react';
+import { CalendarCheck2, CalendarRange, Plus, PartyPopper, Tags, Tag, Pencil, Trash2, Check, X, ArrowRight, Archive, ArchiveRestore, Hash } from 'lucide-react';
 import { useApp } from '../store.jsx';
 import { TaskRow, TaskComposer } from './TaskBits.jsx';
 import { Empty, Swatches, usePop, Popover } from './ui.jsx';
-import { iterTasks, todayStr, addDays, formatDayHeader, parseDate, COLORS, cls } from '../util.js';
+import { iterTasks, todayStr, addDays, formatDayHeader, parseDate, COLORS, cls, sortedProjects, relTime } from '../util.js';
 
 const WD = ['Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'];
 const MONTHS = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
@@ -209,6 +209,45 @@ function LabelRow({ label, count, onOpen, onDelete }) {
         </Popover>
       )}
     </div>
+  );
+}
+
+export function ArchiveView() {
+  const { view, setRoute, op, readOnly, confirm } = useApp();
+  const list = sortedProjects(view).filter((p) => p.archived).sort((a, b) => b.updatedAt - a.updatedAt);
+  return (
+    <>
+      <Header icon={Archive} title="Archiv" sub={`${list.length} Projekt${list.length === 1 ? '' : 'e'}`} />
+      <div className="main-body">
+        <div className="list-view">
+          <div className="hint" style={{ marginBottom: 12 }}>Archivierte Projekte sind ausgeblendet, aber vollständig erhalten. Wiederherstellen holt sie zurück in die Seitenleiste.</div>
+          {list.map((p) => {
+            const open = Object.values(p.tasks).filter((t) => !t.done).length;
+            return (
+              <div key={p.id} className="task-row" onClick={() => setRoute({ type: 'project', id: p.id })}>
+                <Hash size={17} color={COLORS[p.color]} style={{ marginTop: 2 }} />
+                <div className="task-main">
+                  <div className="task-title">{p.title}</div>
+                  <div className="task-meta"><span className="hint">{Object.keys(p.tasks).length} Aufgaben · {open} offen · zuletzt geändert {relTime(p.updatedAt)}</span></div>
+                </div>
+                {!readOnly && (
+                  <div className="row-actions show" onClick={(e) => e.stopPropagation()}>
+                    <button className="btn sm" onClick={() => op({ type: 'project.update', projectId: p.id, patch: { archived: false } }).catch(() => {})}><ArchiveRestore size={14} />Wiederherstellen</button>
+                    {(view.me.role === 'owner' || p.createdBy === view.me.id) && (
+                      <button className="icon-btn sm" title="Endgültig löschen" onClick={async () => {
+                        const ok = await confirm({ title: 'Projekt löschen?', message: `«${p.title}» mit ${Object.keys(p.tasks).length} Aufgaben wird endgültig gelöscht.`, confirmLabel: 'Endgültig löschen', danger: true });
+                        if (ok) op({ type: 'project.delete', projectId: p.id }).catch(() => {});
+                      }}><Trash2 size={14} /></button>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+          {!list.length && <Empty icon={Archive} title="Archiv ist leer">Über «…» → «Archivieren» blendest du abgeschlossene Projekte aus, ohne sie zu löschen.</Empty>}
+        </div>
+      </div>
+    </>
   );
 }
 

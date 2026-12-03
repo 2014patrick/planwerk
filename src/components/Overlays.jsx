@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Search, Hash, NotebookText, FileText, CheckCircle2, CalendarCheck2, CalendarRange, Settings, Plus, Inbox, Tag, KanbanSquare, ListTodo, BookOpen, ShieldAlert, UserPlus } from 'lucide-react';
+import { Search, Hash, NotebookText, FileText, CheckCircle2, CalendarCheck2, CalendarRange, Settings, Plus, Inbox, Tag, KanbanSquare, ListTodo, BookOpen, ShieldAlert, UserPlus, Archive, KeyRound, RotateCcw, Mail } from 'lucide-react';
 import { useApp } from '../store.jsx';
 import { Modal } from './ui.jsx';
 import { TaskComposer } from './TaskBits.jsx';
+import { RecoveryKeySetup, RestoreDialog } from './Recovery.jsx';
 import { COLORS, iterTasks, ROLE_LABELS, cls } from '../util.js';
 
 export function Palette() {
@@ -17,6 +18,7 @@ export function Palette() {
       { group: 'Navigation', icon: CalendarRange, label: 'Demnächst', run: () => setRoute({ type: 'upcoming' }) },
       { group: 'Navigation', icon: BookOpen, label: 'Alle Notizen', run: () => setRoute({ type: 'notes', notebookId: 'all' }) },
       { group: 'Navigation', icon: Tag, label: 'Labels & Filter', run: () => setRoute({ type: 'labels' }) },
+      { group: 'Navigation', icon: Archive, label: 'Archiv', run: () => setRoute({ type: 'archive' }) },
       { group: 'Navigation', icon: Settings, label: 'Einstellungen', run: () => setRoute({ type: 'settings', tab: 'profile' }) },
       ...(!readOnly ? [{ group: 'Aktionen', icon: Plus, label: 'Neue Aufgabe', run: () => setQuickAdd({}) }] : []),
     ];
@@ -91,15 +93,18 @@ export function Palette() {
 }
 
 export function QuickAddModal() {
-  const { quickAdd, setQuickAdd, route, view } = useApp();
-  if (!quickAdd || !view) return null;
-  const projectId = quickAdd.projectId || (route.type === 'project' && view.projects[route.id] ? route.id : undefined);
+  const { quickAdd, setQuickAdd, route, view, readOnly } = useApp();
+  if (!quickAdd || !view || readOnly) return null;
+  const projectId = quickAdd.projectId || (route.type === 'project' && view.projects[route.id] && !view.projects[route.id].archived ? route.id : undefined);
+  const fromMail = quickAdd.source === 'mail' || !!quickAdd.file;
   return (
-    <Modal title="Schnell-Erfassung" onClose={() => setQuickAdd(null)} className="quickadd">
+    <Modal title={fromMail ? 'Aufgabe aus E-Mail' : 'Schnell-Erfassung'} onClose={() => setQuickAdd(null)} className="quickadd">
       <div className="modal-body" style={{ paddingTop: 0 }}>
+        {fromMail && <div className="hint" style={{ marginBottom: 8 }}><Mail size={13} /> Prüfe Titel und Projekt – erst «Hinzufügen» legt die Aufgabe an.</div>}
         <TaskComposer projectId={projectId} showProjectPicker keepOpen={false} onClose={() => setQuickAdd(null)}
-          defaultDue={route.type === 'today' ? todayLocal() : null} />
-        <div className="hint">Tipp: «morgen», «Freitag 9:00», «p1», «#Projekt», «@Label», «jeden Montag» werden automatisch erkannt.</div>
+          defaultDue={route.type === 'today' && !fromMail ? todayLocal() : null}
+          initial={quickAdd.title || quickAdd.description || quickAdd.file ? { title: quickAdd.title, description: quickAdd.description, file: quickAdd.file, literal: fromMail } : null} />
+        <div className="hint">Tipp: «morgen», «Freitag 9:00», «um 14.30», «p1», «#Projekt», «@Label», «jeden Montag» werden automatisch erkannt.</div>
       </div>
     </Modal>
   );
@@ -136,14 +141,21 @@ export function JoinRequests() {
 }
 
 export function Onboarding({ onDone }) {
-  const { views, api, setUi, loadView } = useApp();
+  const { views, api, setUi, loadView, info, refreshInfo } = useApp();
   const [name, setName] = useState(views.local ? views.local.me.name : '');
+  const [step, setStep] = useState('name');
+  const [restore, setRestore] = useState(false);
+  const siblings = (info && info.siblingFolders) || [];
   const done = async () => {
+    await setUi({ onboarded: true });
+    await refreshInfo();
+    onDone();
+  };
+  const saveName = async () => {
     if (!name.trim()) return;
     await api.setProfile({ name: name.trim() });
     await loadView('local');
-    await setUi({ onboarded: true });
-    onDone();
+    setStep('recovery');
   };
   return (
     <div className="onboard drag">
@@ -156,10 +168,28 @@ export function Onboarding({ onDone }) {
           <div className="feature"><ListTodo size={20} /><div>Aufgaben</div></div>
           <div className="feature"><NotebookText size={20} /><div>Notizen</div></div>
         </div>
-        <input className="input" autoFocus placeholder="Wie heisst du?" value={name} maxLength={60} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && done()} />
-        <button className="btn primary lg block" style={{ marginTop: 12 }} disabled={!name.trim()} onClick={done}>Los geht's</button>
+        {step === 'name' && (
+          <>
+            <input className="input" autoFocus placeholder="Wie heisst du?" value={name} maxLength={60} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && saveName()} />
+            <button className="btn primary lg block" style={{ marginTop: 12 }} disabled={!name.trim()} onClick={saveName}>Weiter</button>
+            <button className="btn ghost sm" style={{ marginTop: 10 }} onClick={() => setRestore(true)}>
+              <RotateCcw size={14} />{siblings.length ? `Daten von «${siblings[0].name}» übernehmen` : 'Daten von einem anderen PC übernehmen'}
+            </button>
+          </>
+        )}
+        {step === 'recovery' && (
+          <>
+            <div className="hint" style={{ textAlign: 'left', margin: '6px 0 14px' }}>
+              <KeyRound size={14} color="var(--gold)" /> Ein Schritt noch: Mit einem Wiederherstellungsschlüssel kommst du auch nach einer Neuinstallation von Windows oder auf einem neuen PC wieder an deine Daten.
+            </div>
+            <button className="btn primary lg block" onClick={() => setStep('setup')}>Wiederherstellungsschlüssel erstellen</button>
+            <button className="btn ghost sm" style={{ marginTop: 10 }} onClick={done}>Später (Einstellungen → Daten & Sicherheit)</button>
+          </>
+        )}
         <div className="by-sphere">by Sphere Interactive</div>
       </div>
+      {step === 'setup' && <RecoveryKeySetup onDone={done} onCancel={() => setStep('recovery')} />}
+      {restore && <RestoreDialog onClose={() => setRestore(false)} preset={siblings.length === 1 ? siblings[0].path : null} />}
     </div>
   );
 }

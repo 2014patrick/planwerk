@@ -20,15 +20,21 @@ export function AppProvider({ children }) {
   const [palette, setPalette] = useState(false);
   const [confirmState, setConfirmState] = useState(null);
   const [pairPending, setPairPending] = useState(false);
+  const [connectCode, setConnectCode] = useState('');
+  const [orbitTimes, setOrbitTimes] = useState({});
   const [ui, setUiState] = useState({ theme: 'dark' });
   const activeRef = useRef(activeWs);
   activeRef.current = activeWs;
 
-  const toast = useCallback((text, kind = 'info') => {
+  /** Kurze Meldung; optional mit Knopf (z. B. «Rückgängig»). */
+  const toast = useCallback((text, kind = 'info', opts = {}) => {
     const id = Math.random().toString(36).slice(2);
-    setToasts((t) => [...t.slice(-3), { id, text, kind }]);
-    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), kind === 'error' ? 6000 : 3200);
+    setToasts((t) => [...t.slice(-3), { id, text, kind, action: opts.action || null }]);
+    const ms = opts.duration || (opts.action ? 8000 : kind === 'error' ? 6000 : 3200);
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), ms);
+    return id;
   }, []);
+  const dismissToast = useCallback((id) => setToasts((t) => t.filter((x) => x.id !== id)), []);
 
   const loadView = useCallback(async (wsId) => {
     const v = await api.view(wsId);
@@ -36,23 +42,49 @@ export function AppProvider({ children }) {
     return v;
   }, []);
 
+  const refreshInfo = useCallback(async () => {
+    const i = await api.info();
+    setInfo(i);
+    setUiState(i.ui);
+    return i;
+  }, []);
+
+  const handleIntents = useCallback(async () => {
+    let list = [];
+    try { list = await api.intents(); } catch { return; }
+    for (const it of list) {
+      if (it.type === 'quick-add') setQuickAdd({});
+      if (it.type === 'task') {
+        setActiveWsState('local');
+        setQuickAdd({ title: it.title, description: [it.description, it.link].filter(Boolean).join('\n\n'), source: it.source, wsId: 'local' });
+      }
+      if (it.type === 'connect') { setConnectCode(it.code); setRouteState({ type: 'settings', tab: 'connect' }); }
+      if (it.type === 'open-task') { setActiveWsState('local'); setOpenTask({ projectId: it.projectId, taskId: it.taskId }); }
+    }
+  }, []);
+
   // ------------------------------------------------------------ Start --
   useEffect(() => {
     (async () => {
-      const i = await api.info();
-      setInfo(i);
-      setUiState(i.ui);
+      const i = await refreshInfo();
       document.documentElement.dataset.theme = i.ui.theme || 'dark';
+      if (i.locked) return;
       const list = await api.workspaces();
       setWorkspaces(list);
       await Promise.all(list.map((w) => loadView(w.id).catch(() => null)));
       setHostStatus(await api.host.status());
       setUpdateState(await api.update.state());
+      api.integrations.orbitTimes().then(setOrbitTimes).catch(() => {});
       if (i.ui.lastRoute && i.ui.lastRoute.type !== 'settings') setRouteState(i.ui.lastRoute);
+      handleIntents();
     })();
     const offs = [
       api.on('ws:delta', (wsId, d) => setViews((all) => (all[wsId] ? { ...all, [wsId]: applyDelta(all[wsId], d) } : all))),
-      api.on('ws:snapshot', (wsId, v) => setViews((all) => ({ ...all, [wsId]: v }))),
+      api.on('ws:snapshot', (wsId, v) => setViews((all) => {
+        if (v) return { ...all, [wsId]: v };
+        const { [wsId]: _gone, ...rest } = all;
+        return rest;
+      })),
       api.on('ws:list', (list) => setWorkspaces(list)),
       api.on('ws:reset', async () => {
         await loadView('local');
@@ -63,9 +95,11 @@ export function AppProvider({ children }) {
       api.on('host:joinClosed', (reqId) => setJoinRequests((list) => list.filter((x) => x.reqId !== reqId))),
       api.on('conn:pending', () => setPairPending(true)),
       api.on('update:state', (s) => setUpdateState(s)),
+      api.on('app:intent', () => handleIntents()),
+      api.on('integrations:changed', () => api.integrations.orbitTimes().then(setOrbitTimes).catch(() => {})),
     ];
     return () => offs.forEach((f) => f());
-  }, [loadView, toast]);
+  }, [loadView, toast, refreshInfo, handleIntents]);
 
   useEffect(() => {
     if (hostStatus && hostStatus.pendingJoins) setJoinRequests(hostStatus.pendingJoins);
@@ -123,18 +157,30 @@ export function AppProvider({ children }) {
     }
   }, [toast, loadView]);
 
+  /** Aufgabe löschen – landet im Papierkorb, mit «Rückgängig». */
+  const deleteTask = useCallback(async (projectId, task) => {
+    const wsId = activeRef.current;
+    await api.op(wsId, { type: 'task.delete', projectId, taskId: task.id });
+    toast(`«${task.title.slice(0, 40)}» gelöscht`, 'info', {
+      action: {
+        label: 'Rückgängig',
+        run: () => api.op(wsId, { type: 'task.restore', projectId, taskId: task.id }).catch((e) => toast(e.message, 'error')),
+      },
+    });
+  }, [toast]);
+
   const confirm = useCallback((opts) => new Promise((resolve) => {
     setConfirmState({ ...opts, resolve: (v) => { setConfirmState(null); resolve(v); } });
   }), []);
 
   const value = useMemo(() => ({
-    api, info, setInfo, workspaces, views, view, activeWs, setActiveWs, wsMeta, online, readOnly,
-    route, setRoute, toasts, toast, hostStatus, setHostStatus, updateState, joinRequests, setJoinRequests,
-    openTask, setOpenTask, quickAdd, setQuickAdd, palette, setPalette, op, optimistic, loadView,
-    confirmState, confirm, pairPending, setPairPending, ui, setUi,
-  }), [info, workspaces, views, view, activeWs, setActiveWs, wsMeta, online, readOnly, route, setRoute, toasts, toast,
-    hostStatus, updateState, joinRequests, openTask, quickAdd, palette, op, optimistic, loadView, confirmState, confirm,
-    pairPending, ui, setUi]);
+    api, info, setInfo, refreshInfo, workspaces, views, view, activeWs, setActiveWs, wsMeta, online, readOnly,
+    route, setRoute, toasts, toast, dismissToast, hostStatus, setHostStatus, updateState, joinRequests, setJoinRequests,
+    openTask, setOpenTask, quickAdd, setQuickAdd, palette, setPalette, op, optimistic, loadView, deleteTask,
+    confirmState, confirm, pairPending, setPairPending, ui, setUi, connectCode, setConnectCode, orbitTimes,
+  }), [info, refreshInfo, workspaces, views, view, activeWs, setActiveWs, wsMeta, online, readOnly, route, setRoute, toasts, toast,
+    dismissToast, hostStatus, updateState, joinRequests, openTask, quickAdd, palette, op, optimistic, loadView, deleteTask,
+    confirmState, confirm, pairPending, ui, setUi, connectCode, orbitTimes]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

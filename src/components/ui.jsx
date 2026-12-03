@@ -126,13 +126,16 @@ export function TaskCheck({ task, onToggle, square = false, disabled }) {
 }
 
 export function Toasts() {
-  const { toasts } = useApp();
+  const { toasts, dismissToast } = useApp();
   return createPortal(
     <div className="toasts">
       {toasts.map((t) => (
         <div key={t.id} className={cls('toast', t.kind)}>
           {t.kind === 'error' ? <AlertTriangle size={16} /> : t.kind === 'success' ? <CheckCircle2 size={16} /> : <Info size={16} />}
-          {t.text}
+          <span style={{ flex: 1 }}>{t.text}</span>
+          {t.action && (
+            <button className="toast-action" onClick={() => { dismissToast(t.id); t.action.run(); }}>{t.action.label}</button>
+          )}
         </div>
       ))}
     </div>,

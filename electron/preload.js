@@ -13,15 +13,34 @@ const EVENTS = new Set([
   'ws:delta', 'ws:snapshot', 'ws:list', 'ws:reset',
   'host:status', 'host:joinRequest', 'host:joinClosed',
   'conn:pending', 'update:state',
+  'note:update', 'note:awareness', 'note:reset',
+  'app:intent', 'integrations:changed',
 ]);
+
+const u8 = (v) => (v instanceof Uint8Array ? v : new Uint8Array(v));
 
 contextBridge.exposeInMainWorld('planwerk', {
   info: () => call('app:info'),
+  intents: () => call('app:intents'),
   setUi: (patch) => call('ui:set', patch),
+  setSystem: (patch) => call('system:set', patch),
+  quit: () => call('app:quit'),
   workspaces: () => call('ws:list'),
   view: (wsId) => call('ws:view', wsId),
   op: (wsId, op) => call('ws:op', wsId, op),
   setProfile: (p) => call('profile:set', p),
+  templates: () => call('templates:builtin'),
+  notes: {
+    open: (wsId, noteId) => call('note:open', wsId, noteId),
+    close: (wsId, noteId) => call('note:close', wsId, noteId),
+    update: (wsId, noteId, update) => call('note:update', wsId, noteId, u8(update)),
+    awareness: (wsId, noteId, update) => call('note:awareness', wsId, noteId, u8(update)),
+  },
+  files: {
+    put: (wsId, data, mime) => call('blob:put', wsId, u8(data), mime),
+    open: (wsId, attachment) => call('attachment:open', wsId, attachment),
+    save: (wsId, attachment) => call('attachment:save', wsId, attachment),
+  },
   host: {
     status: () => call('host:status'),
     setEnabled: (on) => call('host:setEnabled', !!on),
@@ -39,10 +58,33 @@ contextBridge.exposeInMainWorld('planwerk', {
     remove: (id) => call('conn:remove', id),
     reconnect: (id) => call('conn:reconnect', id),
   },
+  recovery: {
+    begin: () => call('recovery:begin'),
+    copy: () => call('recovery:copy'),
+    confirm: (answers) => call('recovery:confirm', answers),
+    cancel: () => call('recovery:cancel'),
+    unlock: (code) => call('recovery:unlock', code),
+    fresh: () => call('recovery:fresh'),
+  },
+  restore: {
+    pick: (kind) => call('restore:pick', kind),
+    describe: (p) => call('restore:describe', p),
+    run: (p, secret) => call('restore:run', p, secret),
+  },
   backup: {
     export: (password) => call('backup:export', password),
     import: (password) => call('backup:import', password),
     openFolder: () => call('backup:openFolder'),
+    list: () => call('backup:list'),
+  },
+  integrations: {
+    status: () => call('integrations:status'),
+    enable: (kind, opts) => call('integrations:enable', kind, opts),
+    disable: (kind) => call('integrations:disable', kind),
+    renew: (kind) => call('integrations:renew', kind),
+    copyCode: (kind) => call('integrations:copyCode', kind),
+    orbitTimes: () => call('integrations:orbitTimes'),
+    openFolder: () => call('integrations:openFolder'),
   },
   update: {
     state: () => call('update:state'),

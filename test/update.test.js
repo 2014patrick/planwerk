@@ -6,36 +6,43 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { signManifest, verifyManifest, compareVersions } = require('../electron/update-manifest');
-const { Updater } = require('../electron/updater');
+const { Updater, PORTABLE_SCRIPT, INSTALLED_SCRIPT } = require('../electron/updater');
 
 const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
 const PUB = publicKey.export({ type: 'spki', format: 'pem' });
 const PRIV = privateKey.export({ type: 'pkcs8', format: 'pem' });
 
-function release(version, exe, { tamper = false, key = PRIV } = {}) {
+const sha = (b) => crypto.createHash('sha512').update(b).digest('base64');
+
+function release(version, exe, { tamper = false, key = PRIV, setup = null, counter = null } = {}) {
   const manifest = signManifest({
     app: 'planwerk', version, file: `Planwerk-${version}-portable.exe`, size: exe.length,
-    sha512: crypto.createHash('sha512').update(exe).digest('base64'), releasedAt: '2026-11-28T12:00:00Z', notes: 'Neu',
+    sha512: sha(exe), releasedAt: '2026-11-28T12:00:00Z', notes: 'Neu',
+    ...(setup ? { setupFile: `Planwerk-Setup-${version}.exe`, setupSize: setup.length, setupSha512: sha(setup) } : {}),
   }, key);
   const served = tamper ? Buffer.concat([exe.subarray(0, -1), Buffer.from([exe[exe.length - 1] ^ 1])]) : exe;
   const base = 'https://github.com/2014patrick/planwerk/releases/download/v' + version;
   return async (url) => {
+    if (counter) counter.push(url);
     if (url.startsWith('https://api.github.com/')) {
       return new Response(JSON.stringify({ tag_name: 'v' + version, assets: [
         { name: 'latest.json', browser_download_url: `${base}/latest.json` },
         { name: manifest.file, browser_download_url: `${base}/${manifest.file}` },
+        ...(setup ? [{ name: manifest.setupFile, browser_download_url: `${base}/${manifest.setupFile}` }] : []),
       ] }), { status: 200 });
     }
     if (url.endsWith('latest.json')) return new Response(JSON.stringify(manifest), { status: 200 });
+    if (setup && url.endsWith(manifest.setupFile)) return new Response(setup, { status: 200 });
     if (url.endsWith('.exe')) return new Response(served, { status: 200 });
     return new Response('nope', { status: 404 });
   };
 }
 
-function updater(fetchImpl, current = '1.0.0') {
+function updater(fetchImpl, current = '1.0.0', o = {}) {
   return new Updater({
     repo: '2014patrick/planwerk', currentVersion: current, publicKeyPem: PUB,
-    workDir: fs.mkdtempSync(path.join(os.tmpdir(), 'pw-upd-')), exePath: 'C:\\Planwerk.exe', fetchImpl,
+    workDir: o.workDir || fs.mkdtempSync(path.join(os.tmpdir(), 'pw-upd-')), exePath: 'C:\\Planwerk.exe', fetchImpl,
+    variant: o.variant || 'portable', stateFile: o.stateFile,
   });
 }
 
@@ -79,4 +86,84 @@ test('Ältere oder gleiche Version wird nicht installiert (kein Downgrade)', asy
   assert.equal((await u.check()).status, 'uptodate');
   const v = updater(release('0.9.0', crypto.randomBytes(5000)), '1.0.0');
   assert.equal((await v.check()).status, 'uptodate');
+});
+
+test('Manifest v2: Installer mitsigniert, keine Abschwächung möglich', () => {
+  const exe = crypto.randomBytes(100);
+  const setup = crypto.randomBytes(200);
+  const m = signManifest({ app: 'planwerk', version: '1.1.0', file: 'Planwerk-1.1.0-portable.exe', size: 100, sha512: sha(exe), setupFile: 'Planwerk-Setup-1.1.0.exe', setupSize: 200, setupSha512: sha(setup), releasedAt: 'x', notes: '' }, PRIV);
+  assert.strictEqual(verifyManifest(m, PUB), 2);
+  assert.strictEqual(verifyManifest(m, PUB, { requireSetup: true }), 2);
+  assert.strictEqual(verifyManifest({ ...m, setupSha512: sha(exe) }, PUB), false, 'Installer-Hash verändert – v1 allein reicht nicht');
+  const { signature2, setupFile, setupSize, setupSha512, ...v1only } = m;
+  assert.strictEqual(verifyManifest(v1only, PUB), 1, 'Planwerk 1.0.x prüft weiterhin v1');
+  assert.strictEqual(verifyManifest(v1only, PUB, { requireSetup: true }), false, 'installierte Version verlangt v2');
+});
+
+test('Installierte Version lädt den Installer', async () => {
+  const exe = crypto.randomBytes(3000);
+  const setup = crypto.randomBytes(7000);
+  const u = updater(release('1.1.0', exe, { setup }), '1.0.1', { variant: 'installed' });
+  const s = await u.check();
+  assert.equal(s.status, 'ready', s.error);
+  assert.ok(fs.readFileSync(u.readyFile).equals(setup));
+  assert.match(path.basename(u.readyFile), /Setup/);
+});
+
+test('Nach Neustart: fertiger Download wird wiederverwendet (kein neuer Download)', async () => {
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pw-upd-'));
+  const stateFile = path.join(workDir, 'state.json');
+  const exe = crypto.randomBytes(4000);
+  const first = updater(release('1.1.0', exe), '1.0.1', { workDir, stateFile });
+  assert.equal((await first.check()).status, 'ready');
+  const calls = [];
+  const second = updater(release('1.1.0', exe, { counter: calls }), '1.0.1', { workDir, stateFile });
+  second.restore();
+  assert.equal(second.state.status, 'ready');
+  assert.ok(second.readyFile);
+  assert.equal((await second.check()).status, 'ready');
+  assert.equal(calls.length, 0, 'keine Anfrage an GitHub');
+  // Manipulierte Datei auf der Platte wird nicht verwendet
+  fs.appendFileSync(second.readyFile, 'x');
+  const third = updater(release('1.1.0', exe), '1.0.1', { workDir, stateFile });
+  third.restore();
+  assert.notEqual(third.state.status, 'ready');
+});
+
+test('Installation erkannt: Erfolg und Fehlschlag (max. 3 Versuche)', () => {
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pw-upd-'));
+  const stateFile = path.join(workDir, 'state.json');
+  // Erfolg: Version läuft
+  fs.writeFileSync(stateFile, JSON.stringify({ pending: { version: '1.1.0', from: '1.0.1' } }));
+  const ok = updater(async () => new Response('', { status: 404 }), '1.1.0', { workDir, stateFile });
+  ok.restore();
+  assert.equal(ok.state.installed.version, '1.1.0');
+  assert.ok(!JSON.parse(fs.readFileSync(stateFile, 'utf8')).pending);
+  // Fehlschlag: alte Version läuft noch
+  for (let i = 1; i <= 3; i++) {
+    const st = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    st.pending = { version: '1.2.0', from: '1.1.0' };
+    fs.writeFileSync(stateFile, JSON.stringify(st));
+    const u = updater(async () => new Response('', { status: 404 }), '1.1.0', { workDir, stateFile });
+    u.restore();
+    assert.equal(u.state.failed.attempts, i);
+    u.state.version = '1.2.0';
+    assert.equal(u.autoInstallAllowed(), i < 3, `Versuch ${i}`);
+  }
+});
+
+test('Installations-Skripte sind reines ASCII (PowerShell 5.1)', () => {
+  for (const s of [PORTABLE_SCRIPT, INSTALLED_SCRIPT]) assert.ok(/^[\x09\x0a\x0d\x20-\x7e]*$/.test(s));
+  assert.match(INSTALLED_SCRIPT, /\/S/);
+  assert.match(INSTALLED_SCRIPT, /wiederhergestellt/);
+});
+
+test('Planwerk 1.0.x (Prüfcode aus 1.0.1) nimmt das neue Manifest an', () => {
+  const v101 = require('./fixtures/update-manifest-1.0.1');
+  const exe = crypto.randomBytes(100);
+  const m = signManifest({ app: 'planwerk', version: '1.1.0', file: 'Planwerk-1.1.0-portable.exe', size: 100, sha512: sha(exe), setupFile: 'Planwerk-Setup-1.1.0.exe', setupSize: 50, setupSha512: sha(exe.subarray(0, 50)), releasedAt: '2026-12-03T12:00:00Z', notes: 'Neu: Anhänge, Echtzeit-Notizen' }, PRIV);
+  assert.strictEqual(v101.verifyManifest(m, PUB), true);
+  assert.strictEqual(v101.verifyManifest({ ...m, sha512: sha(Buffer.from('x')) }, PUB), false);
+  assert.strictEqual(v101.verifyManifest({ ...m, version: '9.9.9' }, PUB), false);
+  assert.strictEqual(v101.verifyManifest({ ...m, notes: 'anders' }, PUB), false);
 });

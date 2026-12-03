@@ -7,9 +7,14 @@ module.exports = Object.freeze({
   APP_NAME: 'Planwerk',
   UPDATE_REPO: '2014patrick/planwerk',
   DEFAULT_PORT: 47800,
-  PROTOCOL_VERSION: 1,
-  // Maximale Grösse einer einzelnen Netzwerknachricht (Notizen mit Bildern).
-  MAX_MESSAGE_BYTES: 16 * 1024 * 1024,
+  // 2: Echtzeit-Notizen (Yjs), Dateien, Übertragung in Portionen
+  PROTOCOL_VERSION: 2,
+  // Maximale Grösse einer einzelnen Netzwerknachricht. Grössere Inhalte
+  // (z. B. der Gesamtstand beim Verbinden) werden in Portionen gesendet.
+  MAX_MESSAGE_BYTES: 4 * 1024 * 1024,
+  FRAGMENT_CHARS: 512 * 1024,
+  // Dateien werden in Stücken à 512 KB übertragen.
+  BLOB_CHUNK_BYTES: 512 * 1024,
   // Gültigkeit eines Einladungscodes.
   INVITE_TTL_MS: 30 * 60 * 1000,
   // Update-Prüfung alle 6 Stunden.

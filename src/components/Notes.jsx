@@ -1,22 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useEditor, EditorContent } from '@tiptap/react';
-import StarterKit from '@tiptap/starter-kit';
-import { TaskList } from '@tiptap/extension-task-list';
-import { TaskItem } from '@tiptap/extension-task-item';
 import { Placeholder } from '@tiptap/extension-placeholder';
-import Highlight from '@tiptap/extension-highlight';
-import Image from '@tiptap/extension-image';
+import Collaboration from '@tiptap/extension-collaboration';
+import CollaborationCaret from '@tiptap/extension-collaboration-caret';
+import * as Y from 'yjs';
+import { Awareness, encodeAwarenessUpdate, applyAwarenessUpdate, removeAwarenessStates } from 'y-protocols/awareness';
 import {
   Plus, Search, Pin, PinOff, Trash2, RotateCcw, NotebookText, BookOpen, Bold, Italic, Underline as UIcon, Strikethrough,
   Highlighter, Code, Heading1, Heading2, Heading3, List, ListOrdered, ListChecks, Quote, SquareCode, Minus, Link2,
-  ImagePlus, Undo2, Redo2, MoreHorizontal, Users, Lock, Pencil, X, FileText, RefreshCw, Hash,
+  ImagePlus, Undo2, Redo2, MoreHorizontal, Users, Lock, Pencil, X, FileText, RefreshCw, Hash, WifiOff,
 } from 'lucide-react';
 import { useApp } from '../store.jsx';
-import { Empty, Popover, MenuItem, usePop, Swatches } from './ui.jsx';
+import { Empty, Popover, MenuItem, usePop, Swatches, Avatar } from './ui.jsx';
 import { ShareDialog } from './ProjectView.jsx';
-import { COLORS, relTime, dateTime, memberMap, fileToDataUrl, cls } from '../util.js';
-
-const MAX_IMAGE = 3 * 1024 * 1024;
+import { COLORS, relTime, dateTime, memberMap, cls } from '../util.js';
+import { editorExtensions } from '../editor/extensions.js';
+import { uploadFile } from '../files.js';
 
 export default function NotesView() {
   const { view, route, setRoute, op, readOnly, confirm, activeWs } = useApp();
@@ -109,7 +108,7 @@ export default function NotesView() {
         </div>
       </div>
       {selected
-        ? <NoteEditor key={selected.id} note={selected} autoFocus={route.focus} />
+        ? <NoteEditor key={`${activeWs}-${selected.id}`} note={selected} autoFocus={route.focus} />
         : (
           <div className="note-editor">
             <div className="ne-head drag" />
@@ -142,54 +141,139 @@ export default function NotesView() {
   );
 }
 
+/**
+ * Notiz öffnen: Yjs-Dokument + Anwesenheit (Cursor) mit dem Hauptprozess
+ * verbinden. Änderungen gehen sofort an alle, die dieselbe Notiz offen haben.
+ */
 function NoteEditor({ note, autoFocus }) {
-  const { view, op, readOnly, api, toast, confirm, setRoute, route } = useApp();
+  const { api, activeWs, toast } = useApp();
+  const [session, setSession] = useState(null);
+  const [error, setError] = useState(null);
+  const [reload, setReload] = useState(0);
+
+  useEffect(() => {
+    let alive = true;
+    const ydoc = new Y.Doc();
+    const awareness = new Awareness(ydoc);
+    const pendingAw = new Set();
+    let awTimer = null;
+    const sendAw = () => {
+      awTimer = null;
+      const ids = [...pendingAw];
+      pendingAw.clear();
+      if (ids.length) api.notes.awareness(activeWs, note.id, encodeAwarenessUpdate(awareness, ids)).catch(() => {});
+    };
+    const onUpdate = (u, origin) => {
+      if (origin === 'remote' || !alive) return;
+      api.notes.update(activeWs, note.id, u).catch((e) => {
+        if (!alive) return;
+        toast(`Notiz neu geladen: ${e.message}`, 'error');
+        setReload((n) => n + 1);
+      });
+    };
+    const onAw = ({ added, updated, removed }, origin) => {
+      if (origin !== 'local') return;
+      [...added, ...updated, ...removed].forEach((c) => pendingAw.add(c));
+      if (!awTimer) awTimer = setTimeout(sendAw, 120);
+    };
+    const offs = [
+      api.on('note:update', (w, nid, u) => { if (w === activeWs && nid === note.id) Y.applyUpdate(ydoc, u, 'remote'); }),
+      api.on('note:awareness', (w, nid, u) => { if (w === activeWs && nid === note.id) applyAwarenessUpdate(awareness, u, 'remote'); }),
+      api.on('note:reset', (w, nid, why) => {
+        if (w !== activeWs || nid !== note.id || !alive) return;
+        if (why && !['access', 'deleted', 'reload'].includes(why)) toast(`Notiz neu geladen: ${why}`, 'info');
+        setReload((n) => n + 1);
+      }),
+    ];
+    setSession(null);
+    setError(null);
+    api.notes.open(activeWs, note.id).then((r) => {
+      if (!alive) return;
+      Y.applyUpdate(ydoc, r.state, 'remote');
+      ydoc.on('update', onUpdate);
+      awareness.on('update', onAw);
+      setSession({ ydoc, awareness, live: r.live });
+    }).catch((e) => { if (alive) setError(e.message); });
+    return () => {
+      alive = false;
+      offs.forEach((f) => f());
+      clearTimeout(awTimer);
+      ydoc.off('update', onUpdate);
+      awareness.off('update', onAw);
+      // Den eigenen Cursor bei den anderen sofort entfernen
+      removeAwarenessStates(awareness, [ydoc.clientID], 'local');
+      api.notes.awareness(activeWs, note.id, encodeAwarenessUpdate(awareness, [ydoc.clientID])).catch(() => {});
+      api.notes.close(activeWs, note.id).catch(() => {});
+      awareness.destroy();
+      ydoc.destroy();
+    };
+  }, [note.id, activeWs, reload]); // eslint-disable-line
+
+  if (error) {
+    return (
+      <div className="note-editor">
+        <div className="ne-head drag" />
+        <Empty icon={WifiOff} title="Notiz nicht verfügbar">{error}</Empty>
+      </div>
+    );
+  }
+  if (!session) {
+    return (
+      <div className="note-editor">
+        <div className="ne-head drag" />
+        <div className="hint" style={{ padding: 40, textAlign: 'center' }}><RefreshCw size={14} className="spin" /> Notiz wird geladen…</div>
+      </div>
+    );
+  }
+  return <NoteEditorView key={`${note.id}-${reload}`} note={note} session={session} autoFocus={autoFocus} />;
+}
+
+function NoteEditorView({ note, session, autoFocus }) {
+  const { view, op, readOnly, api, toast, confirm, setRoute, route, activeWs, ui } = useApp();
   const [title, setTitle] = useState(note.title);
-  const [remoteChanged, setRemoteChanged] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const saveTimer = useRef(null);
-  const pendingDoc = useRef(null);
-  const knownRev = useRef(note.rev);
+  const [users, setUsers] = useState([]);
+  const [uploading, setUploading] = useState(0);
+  const titleTimer = useRef(null);
   const fileRef = useRef(null);
   const menu = usePop();
   const members = memberMap(view);
-  const editable = !readOnly && !note.trashed;
+  const editable = !readOnly && !note.trashed && session.live;
+  const me = view.me;
 
-  const flush = async () => {
-    clearTimeout(saveTimer.current);
-    const patch = pendingDoc.current;
-    pendingDoc.current = null;
-    if (!patch) return;
-    setSaving(true);
+  // Titel separat speichern (verzögert)
+  const saveTitle = (t) => {
+    clearTimeout(titleTimer.current);
+    titleTimer.current = setTimeout(() => op({ type: 'note.update', noteId: note.id, patch: { title: t } }).catch(() => {}), 600);
+  };
+  useEffect(() => () => clearTimeout(titleTimer.current), []);
+  useEffect(() => { if (document.activeElement && document.activeElement.classList.contains('ne-title')) return; setTitle(note.title); }, [note.title]);
+
+  const editorRef = useRef(null);
+  const insertImage = async (file) => {
+    const ed = editorRef.current;
+    if (!file || !ed) return;
+    setUploading((n) => n + 1);
     try {
-      const r = await op({ type: 'note.update', noteId: note.id, patch }, { silent: false });
-      if (r && r.rev) knownRev.current = r.rev;
-    } catch { /* Toast */ } finally { setSaving(false); }
-  };
-  const queue = (patch) => {
-    pendingDoc.current = { ...(pendingDoc.current || {}), ...patch };
-    clearTimeout(saveTimer.current);
-    saveTimer.current = setTimeout(flush, 650);
-  };
-
-  const insertImage = async (file, editorRef) => {
-    if (!file || !file.type.startsWith('image/')) return;
-    if (file.size > MAX_IMAGE) { toast('Bilder dürfen max. 3 MB gross sein.', 'error'); return; }
-    if (!/^image\/(png|jpeg|gif|webp)$/.test(file.type)) { toast('Nur PNG, JPG, GIF oder WebP.', 'error'); return; }
-    const src = await fileToDataUrl(file);
-    editorRef.chain().focus().setImage({ src, alt: file.name }).run();
+      const up = await uploadFile(api, activeWs, file, ui, { imageOnly: true });
+      ed.chain().focus().setImage({ blob: up.blob, alt: up.name }).run();
+      if (up.compressed) toast(`Bild verkleinert: ${Math.round(up.before / 1024)} KB → ${Math.round(up.size / 1024)} KB`, 'success');
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      setUploading((n) => n - 1);
+    }
   };
 
   const editor = useEditor({
     extensions: [
-      StarterKit.configure({ link: { openOnClick: false, autolink: true, defaultProtocol: 'https', protocols: ['http', 'https', 'mailto'] }, heading: { levels: [1, 2, 3] } }),
-      TaskList,
-      TaskItem.configure({ nested: true }),
-      Highlight,
-      Image.configure({ allowBase64: true }),
-      Placeholder.configure({ placeholder: 'Schreib los … (Markdown-Kürzel wie «# », «- », «[] » funktionieren)' }),
+      ...editorExtensions({ wsId: activeWs }),
+      Placeholder.configure({ placeholder: editable ? 'Schreib los … (Markdown-Kürzel wie «# », «- », «[] » funktionieren)' : '' }),
+      Collaboration.configure({ document: session.ydoc, field: 'default' }),
+      CollaborationCaret.configure({
+        provider: { awareness: session.awareness },
+        user: { name: me.name, color: COLORS[me.color] || COLORS.gold },
+      }),
     ],
-    content: note.doc,
     editable,
     shouldRerenderOnTransaction: true,
     editorProps: {
@@ -203,45 +287,37 @@ function NoteEditor({ note, autoFocus }) {
       handlePaste: (_view, event) => {
         const files = [...(event.clipboardData ? event.clipboardData.files : [])].filter((f) => f.type.startsWith('image/'));
         if (!files.length) return false;
-        files.forEach((f) => insertImage(f, editorRefHolder.current));
+        if (editable) files.forEach((f) => insertImage(f));
         return true;
       },
       handleDrop: (_view, event) => {
         const files = [...(event.dataTransfer ? event.dataTransfer.files : [])].filter((f) => f.type.startsWith('image/'));
         if (!files.length) return false;
         event.preventDefault();
-        files.forEach((f) => insertImage(f, editorRefHolder.current));
+        if (editable) files.forEach((f) => insertImage(f));
         return true;
       },
     },
-    onUpdate: ({ editor: ed }) => { if (editable) queue({ doc: ed.getJSON() }); },
-  });
-  const editorRefHolder = useRef(null);
-  editorRefHolder.current = editor;
+  }, [session]);
+  editorRef.current = editor;
 
-  useEffect(() => () => { flush(); }, []); // eslint-disable-line
   useEffect(() => { if (editor) editor.setEditable(editable); }, [editor, editable]);
   useEffect(() => {
     if (autoFocus && editor) setTimeout(() => document.querySelector('.ne-title') && document.querySelector('.ne-title').focus(), 30);
   }, [autoFocus, editor]);
 
-  // Änderungen von anderen Geräten übernehmen
+  // Wer hat die Notiz gerade offen?
   useEffect(() => {
-    if (!editor || note.rev <= knownRev.current) return;
-    if (note.updatedBy === view.me.id) { knownRev.current = note.rev; return; }
-    if (editor.isFocused || pendingDoc.current) { setRemoteChanged(true); return; }
-    editor.commands.setContent(note.doc, { emitUpdate: false });
-    setTitle(note.title);
-    knownRev.current = note.rev;
-  }, [note.rev]); // eslint-disable-line
-
-  const applyRemote = () => {
-    pendingDoc.current = null;
-    editor.commands.setContent(note.doc, { emitUpdate: false });
-    setTitle(note.title);
-    knownRev.current = note.rev;
-    setRemoteChanged(false);
-  };
+    const aw = session.awareness;
+    const update = () => {
+      const list = [];
+      aw.getStates().forEach((st, id) => { if (id !== session.ydoc.clientID && st && st.user) list.push({ id, ...st.user }); });
+      setUsers(list);
+    };
+    aw.on('change', update);
+    update();
+    return () => aw.off('change', update);
+  }, [session]);
 
   const linkPop = usePop();
   const [linkText, setLinkText] = useState('');
@@ -268,8 +344,8 @@ function NoteEditor({ note, autoFocus }) {
   };
 
   const nb = view.notebooks[note.notebookId];
-  const B = ({ icon: Icon, on, onClick, title }) => (
-    <button className={cls('icon-btn sm', on && 'on')} title={title} onMouseDown={(e) => e.preventDefault()} onClick={onClick} disabled={!editable}><Icon size={16} /></button>
+  const B = ({ icon: Icon, on, onClick, title: tt }) => (
+    <button className={cls('icon-btn sm', on && 'on')} title={tt} onMouseDown={(e) => e.preventDefault()} onClick={onClick} disabled={!editable}><Icon size={16} /></button>
   );
 
   return (
@@ -288,7 +364,12 @@ function NoteEditor({ note, autoFocus }) {
             onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); addTag(); } }} />}
         </div>
         <span className="spacer" />
-        {saving && <span className="hint"><RefreshCw size={12} /> Speichert…</span>}
+        {users.length > 0 && (
+          <span className="avatars no-drag" title={`Gerade dabei: ${users.map((u) => u.name).join(', ')}`}>
+            {users.slice(0, 4).map((u) => <span key={u.id} className="avatar sm live" style={{ background: u.color }}>{(u.name || '?').slice(0, 1).toUpperCase()}</span>)}
+          </span>
+        )}
+        {uploading > 0 && <span className="hint"><RefreshCw size={12} className="spin" /> Bild wird gespeichert…</span>}
         {editable && (
           <button className={cls('icon-btn', note.pinned && 'on')} title={note.pinned ? 'Lösen' : 'Anheften'} onClick={() => op({ type: 'note.update', noteId: note.id, patch: { pinned: !note.pinned } })}>
             {note.pinned ? <PinOff size={17} /> : <Pin size={17} />}
@@ -319,17 +400,15 @@ function NoteEditor({ note, autoFocus }) {
           <B icon={Quote} title="Zitat" on={editor.isActive('blockquote')} onClick={() => editor.chain().focus().toggleBlockquote().run()} />
           <B icon={SquareCode} title="Codeblock" on={editor.isActive('codeBlock')} onClick={() => editor.chain().focus().toggleCodeBlock().run()} />
           <B icon={Minus} title="Trennlinie" onClick={() => editor.chain().focus().setHorizontalRule().run()} />
-          <B icon={ImagePlus} title="Bild einfügen" onClick={() => fileRef.current && fileRef.current.click()} />
-          <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/gif,image/webp" style={{ display: 'none' }}
-            onChange={(e) => { insertImage(e.target.files[0], editor); e.target.value = ''; }} />
+          <B icon={ImagePlus} title="Bild einfügen (wird automatisch verkleinert)" onClick={() => fileRef.current && fileRef.current.click()} />
+          <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple style={{ display: 'none' }}
+            onChange={(e) => { [...e.target.files].forEach((f) => insertImage(f)); e.target.value = ''; }} />
         </div>
       )}
-      {remoteChanged && (
+      {!session.live && !note.trashed && (
         <div className="ne-banner">
-          <RefreshCw size={15} color="var(--gold)" />
-          <span style={{ flex: 1 }}>{note.updatedByName || 'Jemand'} hat diese Notiz gerade geändert.</span>
-          <button className="btn sm" onClick={applyRemote}>Neue Version laden</button>
-          <button className="btn sm ghost" onClick={() => { knownRev.current = note.rev; setRemoteChanged(false); queue({ doc: editor.getJSON(), title }); }}>Meine behalten</button>
+          <WifiOff size={15} />
+          <span style={{ flex: 1 }}>Ohne Verbindung zum Host – du siehst den zuletzt gespeicherten Stand. Bearbeiten geht wieder, sobald der Host erreichbar ist.</span>
         </div>
       )}
       {note.trashed && (
@@ -342,7 +421,7 @@ function NoteEditor({ note, autoFocus }) {
       <div className="ne-scroll" onClick={(e) => { if (e.target === e.currentTarget && editor && editable) editor.commands.focus('end'); }}>
         <div className="ne-content">
           <input className="ne-title" placeholder="Titel" value={title} readOnly={!editable} maxLength={200}
-            onChange={(e) => { setTitle(e.target.value); queue({ title: e.target.value }); }}
+            onChange={(e) => { setTitle(e.target.value); saveTitle(e.target.value); }}
             onKeyDown={(e) => { if (e.key === 'Enter' || e.key === 'ArrowDown') { e.preventDefault(); editor && editor.commands.focus('start'); } }} />
           <EditorContent editor={editor} />
         </div>
@@ -365,7 +444,7 @@ function NoteEditor({ note, autoFocus }) {
       {menu.anchor && (
         <Popover anchor={menu.anchor} onClose={menu.close} width={230} align="right">
           {!note.trashed ? (
-            <MenuItem icon={Trash2} danger onClick={async () => { menu.close(); await flush(); op({ type: 'note.trash', noteId: note.id, trashed: true }); }}>In den Papierkorb</MenuItem>
+            <MenuItem icon={Trash2} danger onClick={() => { menu.close(); op({ type: 'note.trash', noteId: note.id, trashed: true }); }}>In den Papierkorb</MenuItem>
           ) : (
             <>
               <MenuItem icon={RotateCcw} onClick={() => { menu.close(); op({ type: 'note.trash', noteId: note.id, trashed: false }); }}>Wiederherstellen</MenuItem>

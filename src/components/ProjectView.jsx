@@ -3,6 +3,7 @@ import { DragDropContext, Droppable, Draggable } from '@hello-pangea/dnd';
 import {
   Star, KanbanSquare, List, Filter, Users, MoreHorizontal, Plus, Trash2, Archive, Palette, Image as ImageIcon,
   Activity, Pencil, X, ChevronDown, ChevronRight, Lock, Globe2, UserCheck, Eye, EyeOff, Inbox, Hash, ArchiveRestore,
+  RotateCcw, LayoutTemplate,
 } from 'lucide-react';
 import { useApp } from '../store.jsx';
 import { Popover, MenuItem, Modal, Avatar, Swatches, usePop, Empty } from './ui.jsx';
@@ -33,6 +34,8 @@ export default function ProjectView({ projectId }) {
   const [editTitle, setEditTitle] = useState(null);
   const [share, setShare] = useState(false);
   const [activity, setActivity] = useState(false);
+  const [trash, setTrash] = useState(false);
+  const [saveTpl, setSaveTpl] = useState(false);
   const filterPop = usePop();
   const menuPop = usePop();
   const filter = useFilter();
@@ -93,6 +96,14 @@ export default function ProjectView({ projectId }) {
         </div>
       </div>
 
+      {project.archived && (
+        <div className="archived-banner">
+          <Archive size={15} />
+          <span style={{ flex: 1 }}>Dieses Projekt ist archiviert. Es erscheint nicht in «Heute», «Demnächst» und der Seitenleiste.</span>
+          {!readOnly && <button className="btn sm" onClick={() => update({ archived: false }).catch(() => {})}><ArchiveRestore size={14} />Wiederherstellen</button>}
+        </div>
+      )}
+
       {filter.active > 0 && (
         <div className="filter-bar" style={board ? undefined : { paddingTop: 10 }}>
           {filter.f.labels.map((l) => view.labels[l] && <span key={l} className="chip label" style={{ background: COLORS[view.labels[l].color] }}>{view.labels[l].name}</span>)}
@@ -129,19 +140,22 @@ export default function ProjectView({ projectId }) {
 
       {menuPop.anchor && (
         <ProjectMenu project={project} anchor={menuPop.anchor} onClose={menuPop.close} onActivity={() => setActivity(true)}
+          onTrash={() => setTrash(true)} onSaveTemplate={() => setSaveTpl(true)}
           onDelete={async () => {
             menuPop.close();
-            const ok = await confirm({ title: 'Projekt löschen?', message: `«${project.title}» mit allen ${Object.keys(project.tasks).length} Aufgaben wird endgültig gelöscht.`, confirmLabel: 'Endgültig löschen', danger: true });
+            const ok = await confirm({ title: 'Projekt löschen?', message: `«${project.title}» mit allen ${Object.keys(project.tasks).length} Aufgaben wird endgültig gelöscht. Tipp: «Archivieren» blendet es nur aus.`, confirmLabel: 'Endgültig löschen', danger: true });
             if (ok) { await op({ type: 'project.delete', projectId: project.id }); setRoute({ type: 'today' }); }
           }} />
       )}
       {share && <ShareDialog kind="project" item={project} onClose={() => setShare(false)} />}
       {activity && <ActivityDrawer project={project} onClose={() => setActivity(false)} />}
+      {trash && <TrashDrawer project={project} onClose={() => setTrash(false)} />}
+      {saveTpl && <SaveTemplateModal project={project} onClose={() => setSaveTpl(false)} />}
     </div>
   );
 }
 
-function ProjectMenu({ project, anchor, onClose, onActivity, onDelete }) {
+function ProjectMenu({ project, anchor, onClose, onActivity, onDelete, onTrash, onSaveTemplate }) {
   const { op, readOnly, view } = useApp();
   const [mode, setMode] = useState(null);
   const update = (patch) => op({ type: 'project.update', projectId: project.id, patch });
@@ -162,6 +176,8 @@ function ProjectMenu({ project, anchor, onClose, onActivity, onDelete }) {
       {!mode && (
         <>
           <MenuItem icon={Activity} onClick={() => { onClose(); onActivity(); }}>Aktivität</MenuItem>
+          <MenuItem icon={Trash2} onClick={() => { onClose(); onTrash(); }}>Gelöschte Aufgaben{project.trash && project.trash.length ? ` (${project.trash.length})` : ''}</MenuItem>
+          {!readOnly && !project.inbox && <MenuItem icon={LayoutTemplate} onClick={() => { onClose(); onSaveTemplate(); }}>Als Vorlage speichern…</MenuItem>}
           {!readOnly && !project.inbox && <MenuItem icon={Palette} onClick={() => setMode('color')}>Farbe ändern</MenuItem>}
           {!readOnly && <MenuItem icon={ImageIcon} onClick={() => setMode('bg')}>Hintergrund ändern</MenuItem>}
           {!readOnly && !project.inbox && (
@@ -309,7 +325,7 @@ function BoardList({ project, section, provided, snapshot, ids, composer, setCom
           <div className="menu-sep" />
           <MenuItem icon={Trash2} danger onClick={async () => {
             menu.close();
-            const ok = await confirm({ title: 'Liste löschen?', message: `«${section.title || 'Aufgaben'}» und ${section.taskIds.length} Karte(n) werden gelöscht.`, confirmLabel: 'Löschen', danger: true });
+            const ok = await confirm({ title: 'Liste löschen?', message: `«${section.title || 'Aufgaben'}» wird gelöscht. ${section.taskIds.length ? `Die ${section.taskIds.length} Karte(n) landen im Papierkorb des Projekts.` : ''}`, confirmLabel: 'Löschen', danger: true });
             if (ok) op({ type: 'section.delete', projectId: project.id, sectionId: section.id }).catch(() => {});
           }}>Liste löschen</MenuItem>
         </Popover>
@@ -420,7 +436,7 @@ function SectionHead({ project, section, count, collapsed, toggle }) {
           <MenuItem icon={Pencil} onClick={() => { setEdit(section.title); menu.close(); }}>Umbenennen</MenuItem>
           <MenuItem icon={Trash2} danger onClick={async () => {
             menu.close();
-            const ok = await confirm({ title: 'Abschnitt löschen?', message: `«${section.title || 'Ohne Abschnitt'}» und ${section.taskIds.length} Aufgabe(n) werden gelöscht.`, confirmLabel: 'Löschen', danger: true });
+            const ok = await confirm({ title: 'Abschnitt löschen?', message: `«${section.title || 'Ohne Abschnitt'}» wird gelöscht. ${section.taskIds.length ? `Die ${section.taskIds.length} Aufgabe(n) landen im Papierkorb des Projekts.` : ''}`, confirmLabel: 'Löschen', danger: true });
             if (ok) op({ type: 'section.delete', projectId: project.id, sectionId: section.id }).catch(() => {});
           }}>Abschnitt löschen</MenuItem>
         </Popover>
@@ -487,5 +503,59 @@ function ActivityDrawer({ project, onClose }) {
         ))}
       </div>
     </div>
+  );
+}
+
+function TrashDrawer({ project, onClose }) {
+  const { op, readOnly, view, confirm, toast } = useApp();
+  const members = memberMap(view);
+  const list = project.trash || [];
+  return (
+    <div className="drawer">
+      <div className="drawer-head"><h3>Gelöschte Aufgaben</h3><button className="icon-btn" onClick={onClose}><X size={18} /></button></div>
+      <div className="drawer-body">
+        <div className="hint" style={{ marginBottom: 12 }}>Gelöschte Aufgaben bleiben 30 Tage hier und lassen sich mit allen Checklisten, Kommentaren und Anhängen zurückholen.</div>
+        {list.length === 0 && <div className="hint">Der Papierkorb ist leer.</div>}
+        {list.map((x) => (
+          <div key={x.task.id} className="trash-item">
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <b className="ellipsis">{x.task.title}</b>
+              <div className="hint">gelöscht {relTime(x.deletedAt)} von {(members[x.deletedBy] || {}).name || x.deletedByName || '?'}</div>
+            </div>
+            {!readOnly && <button className="btn sm" onClick={() => op({ type: 'task.restore', projectId: project.id, taskId: x.task.id }).then(() => toast('Wiederhergestellt', 'success')).catch(() => {})}><RotateCcw size={14} />Zurückholen</button>}
+            {!readOnly && <button className="icon-btn sm" title="Endgültig löschen" onClick={() => op({ type: 'task.purge', projectId: project.id, taskId: x.task.id }).catch(() => {})}><Trash2 size={14} /></button>}
+          </div>
+        ))}
+        {list.length > 0 && !readOnly && (view.me.role === 'owner' || project.createdBy === view.me.id) && (
+          <button className="btn danger sm" style={{ marginTop: 12 }} onClick={async () => {
+            const ok = await confirm({ title: 'Papierkorb leeren?', message: `${list.length} Aufgabe(n) werden endgültig gelöscht.`, confirmLabel: 'Endgültig löschen', danger: true });
+            if (ok) op({ type: 'trash.empty', projectId: project.id }).catch(() => {});
+          }}><Trash2 size={14} />Papierkorb leeren</button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function SaveTemplateModal({ project, onClose }) {
+  const { op, toast } = useApp();
+  const [title, setTitle] = useState(project.title);
+  const save = async () => {
+    if (!title.trim()) return;
+    try {
+      await op({ type: 'template.save', projectId: project.id, title: title.trim() });
+      toast('Vorlage gespeichert – sie erscheint bei «Neues Projekt».', 'success');
+      onClose();
+    } catch { /* Toast */ }
+  };
+  return (
+    <Modal title="Als Vorlage speichern" onClose={onClose} footer={(
+      <><button className="btn ghost" onClick={onClose}>Abbrechen</button><button className="btn primary" disabled={!title.trim()} onClick={save}>Speichern</button></>
+    )}>
+      <div className="modal-body">
+        <div className="field"><label>Name der Vorlage</label><input className="input" autoFocus value={title} maxLength={120} onChange={(e) => setTitle(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && save()} /></div>
+        <div className="hint">Übernommen werden Listen, Karten mit Beschreibung, Priorität, Labels und Checklisten. Nicht übernommen: Termine, Zuständige, Kommentare und Anhänge.</div>
+      </div>
+    </Modal>
   );
 }
