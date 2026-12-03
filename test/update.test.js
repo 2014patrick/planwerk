@@ -167,3 +167,46 @@ test('Planwerk 1.0.x (Prüfcode aus 1.0.1) nimmt das neue Manifest an', () => {
   assert.strictEqual(v101.verifyManifest({ ...m, version: '9.9.9' }, PUB), false);
   assert.strictEqual(v101.verifyManifest({ ...m, notes: 'anders' }, PUB), false);
 });
+
+test('Installation starten: Startskript, Angaben als JSON, ohne Rückmeldung bleibt die App offen', () => {
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pw-upd-'));
+  const ready = path.join(workDir, 'Planwerk-1.1.0.exe');
+  fs.writeFileSync(ready, 'x');
+  const exePath = 'C:\\Users\\Jürg\\Planwerk für mich\\Planwerk.exe';
+  const calls = [];
+  const make = (impl) => {
+    const u = new Updater({ repo: '2014patrick/planwerk', currentVersion: '1.0.1', publicKeyPem: PUB, workDir, exePath, fetchImpl: null, variant: 'portable', platform: 'win32', spawnSyncImpl: (cmd, args, opts) => { calls.push({ cmd, args, opts }); return impl(); } });
+    u.readyFile = ready;
+    u.state.version = '1.1.0';
+    return u;
+  };
+  const stateFile = path.join(workDir, 'update-state.json');
+  const ok = make(() => ({ status: 0, stdout: 'PLANWERK-UPDATE-PID=4242\r\n', stderr: '' }));
+  assert.strictEqual(ok.install({ relaunch: false }), true);
+  assert.strictEqual(ok.state.status, 'installing');
+  const c = calls[0];
+  assert.match(c.cmd, /powershell\.exe$/i);
+  assert.deepStrictEqual(c.args.slice(-2), ['-File', path.join(workDir, 'start-update.ps1')]);
+  assert.ok(c.opts.windowsHide && !c.opts.detached && c.opts.timeout > 0, 'nicht «detached» (PowerShell bekäme keine Konsole)');
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(workDir, 'apply-update.json'), 'utf8')),
+    { waitPid: process.pid, target: exePath, source: ready, version: '1.1.0', relaunch: '0' });
+  for (const f of ['apply-update.ps1', 'start-update.ps1']) assert.ok(/^[\x09\x0a\x0d\x20-\x7e]*$/.test(fs.readFileSync(path.join(workDir, f), 'utf8')), f);
+  assert.ok(JSON.parse(fs.readFileSync(stateFile, 'utf8')).pending);
+  // Startskript meldet keine Prozess-ID → App bleibt offen, Hinweis, kein «pending»
+  const bad = make(() => ({ status: 1, stdout: '', stderr: 'Start-Process : Zugriff verweigert\r\n' }));
+  assert.strictEqual(bad.install(), false);
+  assert.strictEqual(bad.state.status, 'ready');
+  assert.match(bad.state.error, /Zugriff verweigert/);
+  assert.ok(!JSON.parse(fs.readFileSync(stateFile, 'utf8')).pending);
+  for (const impl of [() => null, () => { throw new Error('ENOENT'); }, () => ({ error: new Error('Zeitüberschreitung') })]) {
+    const u = make(impl);
+    assert.strictEqual(u.install(), false);
+    assert.strictEqual(u.state.status, 'ready');
+  }
+  // Nicht unter Windows oder ohne fertigen Download: nichts tun
+  const n = calls.length;
+  const linux = new Updater({ repo: 'a/b', currentVersion: '1.0.1', publicKeyPem: PUB, workDir, exePath, fetchImpl: null, variant: 'portable', platform: 'linux', spawnSyncImpl: () => { throw new Error('darf nicht'); } });
+  linux.readyFile = ready;
+  assert.strictEqual(linux.install(), false);
+  assert.strictEqual(calls.length, n);
+});

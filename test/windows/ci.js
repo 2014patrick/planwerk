@@ -5,10 +5,12 @@
  *
  *  1. Portable .exe mit «aus dem Internet»-Markierung: Selbsttest läuft,
  *     Markierung ist danach weg (keine SmartScreen-Warnung mehr).
- *  2. Erstes echtes Update: das Skript aus Planwerk 1.0.1 tauscht die .exe
- *     gegen die neue Version, die danach startet.
- *  3. Update-Skript (portabel) über Updater.install(): gesperrte Datei → wartet
- *     und tauscht; gesperrte neue Datei → alte Version bleibt.
+ *  2. Das Austausch-Skript aus Planwerk 1.0.1 tauscht die .exe gegen die neue
+ *     Version, die danach startet. Zusätzlich (nur Information): Startet 1.0.1
+ *     sein Skript so, dass es unter Windows überhaupt läuft?
+ *  3. Update über Updater.install() wie in der App (Startskript → eigenständiger
+ *     Prozess): gesperrte Datei → wartet und tauscht; gesperrte neue Datei →
+ *     alte Version bleibt.
  *  4. Installer still: Installation, Verknüpfungen, Selbsttest «installiert».
  *  5. Update-Skript (installiert): Erfolg; falsche Version → Programmordner
  *     wird zurückkopiert und läuft wieder.
@@ -96,9 +98,10 @@ function appInstall({ variant, exePath, source, version }) {
       workDir: ${JSON.stringify(WORK)}, exePath: ${JSON.stringify(exePath)}, variant: ${JSON.stringify(variant)} });
     u.readyFile = ${JSON.stringify(source)};
     u.state.version = ${JSON.stringify(version)};
-    if (!u.install({ relaunch: false })) { console.error('install() hat nicht gestartet'); process.exit(2); }
+    if (!u.install({ relaunch: false })) { console.error('install() hat nicht gestartet:', u.state.error); process.exit(2); }
+    console.log('install() gestartet');
   `;
-  const r = spawnSync(process.execPath, ['-e', code], { stdio: 'inherit' });
+  const r = spawnSync(process.execPath, ['-e', code], { stdio: 'inherit', timeout: 60000 });
   assert.strictEqual(r.status, 0, 'Updater.install()');
 }
 
@@ -134,7 +137,7 @@ async function step(name, fn) {
     assert.ok(!fs.existsSync(`${exe}:Zone.Identifier`), 'Markierung wurde nicht entfernt');
   });
 
-  await step('Erstes echtes Update mit dem Skript aus Planwerk 1.0.1', async () => {
+  await step('Austausch-Skript aus Planwerk 1.0.1 (direkt gestartet)', async () => {
     const dir = path.join(BASE, 'Software 1.0.1');
     fs.mkdirSync(dir, { recursive: true });
     const target = path.join(dir, 'Planwerk.exe');
@@ -150,6 +153,34 @@ async function step(name, fn) {
     assert.ok(!fs.existsSync(`${target}.old`), 'Sicherung aufgeräumt');
     const res = await selftest(target, 'nach-update-1.0.1');
     assert.strictEqual(res.variant, 'portable');
+  });
+
+  // Nur Information (kein Fehler): Planwerk 1.0.1 startet sein Skript mit
+  // spawn(..., { detached: true, stdio: 'ignore', windowsHide: true }).
+  // Läuft PowerShell so überhaupt? (Pfade ohne Umlaut, damit nur das zählt.)
+  await step('Info: Update-Start wie in Planwerk 1.0.1', async () => {
+    const dir = path.join(process.env.RUNNER_TEMP || os.tmpdir(), 'pw-101-start');
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.mkdirSync(dir, { recursive: true });
+    const target = path.join(dir, 'Planwerk.exe');
+    const source = path.join(dir, 'neu.exe');
+    fs.writeFileSync(target, 'ALT');
+    fs.writeFileSync(source, 'NEU');
+    const script = path.join(dir, 'apply-update.ps1');
+    fs.copyFileSync(path.join(__dirname, 'apply-update-1.0.1.ps1'), script);
+    clearLog();
+    const code = `
+      const { spawn } = require('child_process');
+      const c = spawn(${JSON.stringify(PS)}, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
+        '-File', ${JSON.stringify(script)}, '-WaitPid', String(process.pid), '-Target', ${JSON.stringify(target)}, '-Source', ${JSON.stringify(source)}, '-Relaunch', '0'],
+        { detached: true, stdio: 'ignore', windowsHide: true });
+      c.unref();
+    `;
+    spawnSync(process.execPath, ['-e', code], { stdio: 'inherit', timeout: 60000 });
+    try { await waitFor(() => /Update installiert|Fehler/.test(readLog()), 40000, '1.0.1-Start'); } catch { /* Ergebnis unten */ }
+    const worked = /Update installiert/.test(readLog()) && fs.readFileSync(target, 'utf8') === 'NEU';
+    console.log(`PW-INFO 1.0.1-Updater-Start unter Windows: ${worked ? 'FUNKTIONIERT' : 'FUNKTIONIERT NICHT – 1.0.x muss einmal von Hand aktualisiert werden'}`);
+    console.log(`Protokoll: ${readLog() || '(leer)'}`);
   });
 
   await step('Update portabel: gesperrte Datei wird abgewartet', async () => {

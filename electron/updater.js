@@ -18,7 +18,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { spawn } = require('child_process');
+const { spawnSync } = require('child_process');
 const { EventEmitter } = require('events');
 const { verifyManifest, compareVersions } = require('./update-manifest');
 
@@ -44,8 +44,10 @@ class Updater extends EventEmitter {
    * @param {string} o.workDir        Download-Ordner
    * @param {string} [o.stateFile]    merkt sich fertige Downloads und Installationsversuche
    */
-  constructor({ repo, currentVersion, publicKeyPem, workDir, exePath, fetchImpl, variant = exePath ? 'portable' : 'dev', stateFile = null }) {
+  constructor({ repo, currentVersion, publicKeyPem, workDir, exePath, fetchImpl, variant = exePath ? 'portable' : 'dev', stateFile = null, platform = process.platform, spawnSyncImpl = spawnSync }) {
     super();
+    this.platform = platform;
+    this.spawnSync = spawnSyncImpl;
     this.repo = repo;
     this.currentVersion = currentVersion;
     this.publicKeyPem = publicKeyPem;
@@ -231,24 +233,47 @@ class Updater extends EventEmitter {
   }
 
   /**
-   * Startet das Installations-Skript und gibt true zurück, wenn die App jetzt
-   * beendet werden soll. Das Skript wartet, bis die App beendet ist.
+   * Startet die Installation und gibt true zurück, wenn die App jetzt beendet
+   * werden soll. Das Update-Skript wartet, bis die App beendet ist.
+   *
+   * Warum über ein Startskript: Ein direkt gestarteter Prozess würde mit der App
+   * beendet (Node/Electron hängen ihn an ein Job-Objekt), und «detached»
+   * gestartet bekommt PowerShell keine Konsole und bricht sofort ab
+   * (nodejs/node#51018). start-update.ps1 startet apply-update.ps1 deshalb mit
+   * Start-Process als eigenständigen, unsichtbaren Prozess und meldet dessen
+   * Prozess-ID. Kommt keine ID zurück, bleibt die App offen und zeigt den Fehler.
+   * Die Angaben (Pfade mit Leerzeichen oder Umlauten) stehen in apply-update.json.
    */
   install({ relaunch = true } = {}) {
-    if (!this.readyFile || !this.exePath || process.platform !== 'win32' || !this.state.canInstall) return false;
+    if (!this.readyFile || !this.exePath || this.platform !== 'win32' || !this.state.canInstall) return false;
     if (!fs.existsSync(this.readyFile)) { this.readyFile = null; this.set({ status: 'idle' }); return false; }
-    const script = path.join(this.workDir, 'apply-update.ps1');
-    fs.writeFileSync(script, this.variant === 'installed' ? INSTALLED_SCRIPT : PORTABLE_SCRIPT, { encoding: 'utf8' });
-    const ps = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-    const args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', script,
-      '-WaitPid', String(process.pid), '-Target', this.exePath, '-Source', this.readyFile, '-Version', this.state.version || '',
-      '-Relaunch', relaunch ? '1' : '0'];
+    fs.mkdirSync(this.workDir, { recursive: true });
+    const apply = path.join(this.workDir, 'apply-update.ps1');
+    const launch = path.join(this.workDir, 'start-update.ps1');
+    fs.writeFileSync(apply, this.variant === 'installed' ? INSTALLED_SCRIPT : PORTABLE_SCRIPT, { encoding: 'utf8' });
+    fs.writeFileSync(launch, LAUNCH_SCRIPT, { encoding: 'utf8' });
+    fs.writeFileSync(path.join(this.workDir, 'apply-update.json'), JSON.stringify({
+      waitPid: process.pid, target: this.exePath, source: this.readyFile, version: this.state.version || '', relaunch: relaunch ? '1' : '0',
+    }), { encoding: 'utf8' });
     const s = this.load();
     s.pending = { version: this.state.version, from: this.currentVersion, at: Date.now(), variant: this.variant };
     this.save(s);
-    const child = spawn(ps, args, { detached: true, stdio: 'ignore', windowsHide: true });
-    child.unref();
-    this.set({ status: 'installing' });
+    const ps = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    let r;
+    try {
+      r = this.spawnSync(ps, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', launch],
+        { windowsHide: true, timeout: 30000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (e) { r = { error: e }; }
+    const started = /PLANWERK-UPDATE-PID=(\d+)/.exec(String((r && r.stdout) || ''));
+    if (!started) {
+      const back = this.load();
+      delete back.pending;
+      this.save(back);
+      const why = (r && r.error && r.error.message) || String((r && r.stderr) || '').trim().split(/\r?\n/).slice(-1)[0] || 'keine Rückmeldung';
+      this.set({ status: 'ready', error: `Update konnte nicht gestartet werden (${why.slice(0, 200)}).` });
+      return false;
+    }
+    this.set({ status: 'installing', error: null });
     return true;
   }
 }
@@ -257,9 +282,36 @@ class Updater extends EventEmitter {
 const LOG_FN = `$log = Join-Path $env:TEMP 'planwerk-update.log'
 function Log($m) { try { Add-Content -LiteralPath $log -Value ("{0:s} {1}" -f (Get-Date), $m) } catch {} }`;
 
-const PORTABLE_SCRIPT = `param([int]$WaitPid, [string]$Target, [string]$Source, [string]$Version = '', [string]$Relaunch = '1')
-$ErrorActionPreference = 'Stop'
+// Angaben aus apply-update.json (UTF-8, Pfade mit Umlauten und Leerzeichen sicher)
+const READ_PARAMS = `try {
+  $cfg = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'apply-update.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+  $WaitPid = [int]$cfg.waitPid
+  $Target = [string]$cfg.target
+  $Source = [string]$cfg.source
+  $Version = [string]$cfg.version
+  $Relaunch = [string]$cfg.relaunch
+} catch { Log "Angaben nicht lesbar: $_"; exit 1 }
+if (-not $Target -or -not $Source) { Log 'Angaben unvollstaendig'; exit 1 }`;
+
+// Startet apply-update.ps1 als eigenstaendigen, unsichtbaren Prozess und meldet die Prozess-ID.
+const LAUNCH_SCRIPT = `$ErrorActionPreference = 'Stop'
 ${LOG_FN}
+try {
+  $ps = Join-Path $env:SystemRoot 'System32\\WindowsPowerShell\\v1.0\\powershell.exe'
+  $script = Join-Path $PSScriptRoot 'apply-update.ps1'
+  $p = Start-Process -FilePath $ps -WindowStyle Hidden -PassThru -ArgumentList @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', ('"' + $script + '"'))
+  Log "Update-Skript gestartet (Prozess $($p.Id))"
+  [Console]::Out.WriteLine('PLANWERK-UPDATE-PID=' + $p.Id)
+} catch {
+  Log "Update-Skript konnte nicht gestartet werden: $_"
+  [Console]::Error.WriteLine("$_")
+  exit 1
+}
+`;
+
+const PORTABLE_SCRIPT = `$ErrorActionPreference = 'Stop'
+${LOG_FN}
+${READ_PARAMS}
 try {
   Log "Update $Version (portabel): warte auf Prozess $WaitPid"
   try { Wait-Process -Id $WaitPid -Timeout 90 -ErrorAction SilentlyContinue } catch {}
@@ -293,9 +345,9 @@ try {
 }
 `;
 
-const INSTALLED_SCRIPT = `param([int]$WaitPid, [string]$Target, [string]$Source, [string]$Version = '', [string]$Relaunch = '1')
-$ErrorActionPreference = 'Stop'
+const INSTALLED_SCRIPT = `$ErrorActionPreference = 'Stop'
 ${LOG_FN}
+${READ_PARAMS}
 $dir = Split-Path -Parent $Target
 $backup = "$dir.update-sicherung"
 try {
@@ -337,4 +389,4 @@ try {
 }
 `;
 
-module.exports = { Updater, PORTABLE_SCRIPT, INSTALLED_SCRIPT, sha512File };
+module.exports = { Updater, PORTABLE_SCRIPT, INSTALLED_SCRIPT, LAUNCH_SCRIPT, sha512File };
