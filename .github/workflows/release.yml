@@ -7,9 +7,13 @@ name: Release
 #   1. «Version prüfen» (Linux, Sekunden): Gibt es vX.Y.Z schon (in planwerk-releases oder
 #      hier)? Dann Ende. Prüft gleich auch die Secrets UPDATE_SIGNING_KEY und RELEASES_TOKEN.
 #   2. «Windows» (ohne Signaturschlüssel und ohne Token): Tests, portable .exe und Installer
-#      bauen, echte Prüfungen unter Windows (test/windows/ci.js) und Update aus der gebauten
-#      App heraus, installiert und portabel (vendor/sphere-core/ci/windows-update-test.ps1).
-#      Legt die beiden .exe als unsichtbaren Release-Entwurf «build-<Lauf>» ab – kein Artefakt.
+#      bauen, Inhalt der app.asar prüfen, echte Prüfungen unter Windows (test/windows/ci.js:
+#      Selbsttests mit Tresor und Windows-Schutz, Verbund mit planwerk:// und Link von aussen,
+#      Deinstallation), Update aus der gebauten App heraus, installiert und portabel
+#      (vendor/sphere-core/ci/windows-update-test.ps1), und echtes Update von der
+#      veröffentlichten Vorgängerversion (deren Code spielt die neue Version ein; Daten der
+#      Vorgängerversion bleiben lesbar). Legt die beiden .exe als unsichtbaren Release-Entwurf
+#      «build-<Lauf>» ab – kein Artefakt.
 #   3. «Signieren» (Linux, ohne npm-Pakete): holt die .exe aus dem Entwurf, vergleicht die
 #      SHA-256 mit dem Windows-Job, signiert latest.json, prüft es mit dem Prüfcode von
 #      Planwerk 1.0.x, 1.1.0 und der neuen Version und veröffentlicht vX.Y.Z im öffentlichen
@@ -144,7 +148,7 @@ jobs:
     needs: pruefen
     if: needs.pruefen.outputs.bauen == 'true'
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     permissions:
       contents: write # nur der letzte Schritt nutzt den Token (Entwurf «build-<Lauf>»)
     env:
@@ -176,7 +180,10 @@ jobs:
       - name: Portable .exe und Installer bauen
         run: npm run dist
 
-      - name: Prüfungen unter Windows (Internet-Markierung, Selbsttests, gesperrte Dateien, Installer, Deinstallation)
+      - name: Paket prüfen (Kern vollständig, keine Notizen, Tests oder Schlüssel in app.asar)
+        run: node scripts/check-package.js release/win-unpacked/resources/app.asar
+
+      - name: Prüfungen unter Windows (Internet-Markierung, Selbsttests, gesperrte Dateien, Installer, Verbund, Deinstallation)
         run: node test/windows/ci.js
 
       # Der ganze Update-Weg aus der gebauten App heraus (Update-Kern, ohne PowerShell):
@@ -190,6 +197,144 @@ jobs:
         shell: pwsh
         timeout-minutes: 8
         run: ./vendor/sphere-core/ci/windows-update-test.ps1 -Mode portable -App "release/Planwerk-$env:V-portable.exe" -AppId planwerk -ExeName Planwerk.exe
+
+      # Echtes Update von der veröffentlichten Vorgängerversion: dabei läuft der Code von Planwerk 1.2.0 (Update-Kern,
+      # Test-Schalter --sphere-update-test= mit SPHERE_UPDATE_TEST_OUT) und spielt die neue Version ein.
+      - name: Planwerk 1.2.0 laden (Signatur und SHA-512 wie in der App geprüft)
+        run: node scripts/fetch-release.js 1.2.0 alt-1.2.0
+
+      - name: Echtes Update von Planwerk 1.2.0 – installiert (Daten, planwerk://, Deinstallation)
+        shell: pwsh
+        timeout-minutes: 12
+        env:
+          ALT: '1.2.0'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function V4([string]$t) { $p = @(([string]$t) -split '[^0-9]+' | Where-Object { $_ -ne '' } | Select-Object -First 4 | ForEach-Object { [int]$_ }); while ($p.Count -lt 4) { $p += 0 }; $p -join '.' }
+          $alt = $env:ALT
+          $p = Start-Process -FilePath "alt-$alt\Planwerk-Setup-$alt.exe" -ArgumentList '/S' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Installer $alt Exit $($p.ExitCode)" }
+          Start-Sleep -Seconds 3
+          Get-Process Planwerk -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Sleep -Seconds 2
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs\planwerk\Planwerk.exe'
+          if (-not (Test-Path $exe)) { throw "Installierte Planwerk.exe ($alt) nicht gefunden" }
+          $dir = Split-Path $exe
+          if ((V4 (Get-Item $exe).VersionInfo.ProductVersion) -ne (V4 $alt)) { throw "Version $((Get-Item $exe).VersionInfo.ProductVersion) statt $alt" }
+          # Echte Daten mit Planwerk 1.2.0 anlegen: Schlüssel mit Windows-Schutz (key.bin), verschlüsselte Dateien
+          $daten = Join-Path $env:APPDATA 'Planwerk\data'
+          Remove-Item $daten -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item (Join-Path $env:APPDATA 'Planwerk\app-state.json') -Force -ErrorAction SilentlyContinue
+          $p = Start-Process -FilePath $exe -PassThru
+          for ($i = 0; $i -lt 90 -and -not ((Test-Path (Join-Path $daten 'key.bin')) -and (Test-Path (Join-Path $daten 'core.sbx')) -and (Test-Path (Join-Path $daten 'local.sbx'))); $i++) { Start-Sleep -Seconds 1 }
+          Start-Sleep -Seconds 5
+          Get-Process Planwerk -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Sleep -Seconds 2
+          if (-not (Test-Path (Join-Path $daten 'key.bin')) -or -not (Test-Path (Join-Path $daten 'core.sbx'))) { throw "Planwerk $alt hat keine Daten mit Windows-Schutz angelegt" }
+          $keyVorher = (Get-FileHash (Join-Path $daten 'key.bin')).Hash
+          Get-ChildItem $daten -Recurse -File | ForEach-Object { Write-Host "  $($_.FullName.Substring($daten.Length)) $($_.Length) Bytes" }
+          # Planwerk 1.2.0 spielt das neue Setup ein, wie bei einem geladenen Update und «Jetzt neu starten»
+          $marker = Join-Path $dir 'update-test-marker.txt'
+          Set-Content -Path $marker -Value 'vor dem Update'
+          Copy-Item "release\Planwerk-Setup-$env:V.exe" "$env:TEMP\planwerk-neu-setup.exe" -Force
+          $env:SPHERE_UPDATE_TEST_OUT = "$PWD\update-$alt-installiert.json"
+          $p = Start-Process -FilePath $exe -ArgumentList "--sphere-update-test=`"$env:TEMP\planwerk-neu-setup.exe`"" -PassThru
+          if (-not $p.WaitForExit(90000)) { throw "Planwerk $alt hat sich für das Update nicht beendet" }
+          Remove-Item Env:SPHERE_UPDATE_TEST_OUT
+          Get-Content "update-$alt-installiert.json"
+          $ut = Get-Content "update-$alt-installiert.json" -Raw | ConvertFrom-Json
+          if (-not $ut.ok -or $ut.version -ne $alt -or $ut.mode -ne 'installer') { throw "Planwerk $alt hat das Update nicht als installierte Version bereitgelegt" }
+          $relaunched = $null
+          for ($i = 0; $i -lt 150 -and -not $relaunched; $i++) {
+            Start-Sleep -Seconds 1
+            if (-not (Test-Path $marker)) {
+              $relaunched = Get-CimInstance Win32_Process -Filter "Name = 'Planwerk.exe'" | Where-Object { $_.CommandLine -like '*--updated*' } | Select-Object -First 1
+            }
+          }
+          if (Test-Path $marker) { throw 'Das neue Setup hat nicht installiert (Markierung im Programmordner ist noch da)' }
+          $nach = (Get-Item $exe).VersionInfo.ProductVersion
+          if ((V4 $nach) -ne (V4 $env:V)) { throw "Nach dem Update: Version $nach statt $env:V" }
+          if (-not $relaunched) { throw 'Die neue Version wurde nach dem Update nicht gestartet' }
+          Write-Host "$alt → $env:V (installiert), neu gestartet: $($relaunched.CommandLine)"
+          Start-Sleep -Seconds 10
+          # Die neue Version hat sich beim Start im Verbund angemeldet und planwerk:// mit «--» eingetragen
+          $soll = '"' + $exe + '" -- "%1"'
+          $cmd = (Get-ItemProperty -LiteralPath 'HKCU:\Software\Classes\planwerk\shell\open\command' -ErrorAction SilentlyContinue).'(default)'
+          if ($cmd -ne $soll) { throw "Nach dem Update: planwerk:// nicht richtig eingetragen ($cmd)" }
+          $r = Get-Content (Join-Path $env:LOCALAPPDATA 'Sphere Interactive\Apps\planwerk.json') -Raw | ConvertFrom-Json
+          if ($r.exe -ne $exe -or $r.version -ne $env:V -or $r.art -ne 'installer') { throw 'Nach dem Update: Anmeldedatei nicht auf der neuen Version' }
+          Get-Process Planwerk -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Sleep -Seconds 2
+          # Die Daten von 1.2.0 sind weiter lesbar – derselbe Schlüssel (nicht neu angelegt), Dateien nur gelesen
+          if ((Get-FileHash (Join-Path $daten 'key.bin')).Hash -ne $keyVorher) { throw 'key.bin wurde nach dem Update ersetzt' }
+          $env:PLANWERK_SELBSTTEST_DATEN = '1'
+          $p = Start-Process -FilePath $exe -ArgumentList '--selftest', "`"$PWD\selbsttest-nach-$alt.json`"" -Wait -PassThru
+          Remove-Item Env:PLANWERK_SELBSTTEST_DATEN
+          Get-Content "selbsttest-nach-$alt.json"
+          if ($p.ExitCode -ne 0) { throw "Nach dem Update von $alt startet Planwerk nicht richtig" }
+          $st = Get-Content "selbsttest-nach-$alt.json" -Raw | ConvertFrom-Json
+          if ($st.version -ne $env:V -or $st.variant -ne 'installed') { throw 'Nach dem Update: Version oder Variante falsch' }
+          if (-not $st.checks.daten.ok -or -not $st.checks.daten.protected -or $st.checks.daten.projects -lt 1) { throw "Daten von Planwerk $alt nicht lesbar: $($st.checks.daten | ConvertTo-Json -Compress)" }
+          # Still deinstallieren – entfernt planwerk://, die Daten bleiben
+          Start-Process -FilePath (Join-Path $dir 'Uninstall Planwerk.exe') -ArgumentList '/S' -Wait
+          for ($i = 0; $i -lt 60 -and (Test-Path $exe); $i++) { Start-Sleep -Seconds 1 }
+          if (Test-Path $exe) { throw 'Deinstallation hat Planwerk.exe nicht entfernt' }
+          for ($i = 0; $i -lt 15 -and (Test-Path -LiteralPath 'HKCU:\Software\Classes\planwerk'); $i++) { Start-Sleep -Seconds 1 }
+          if (Test-Path -LiteralPath 'HKCU:\Software\Classes\planwerk') { throw 'planwerk:// nach dem Deinstallieren noch eingetragen' }
+          if (-not (Test-Path (Join-Path $daten 'key.bin'))) { throw 'Daten beim Deinstallieren gelöscht!' }
+          Write-Host "Echtes Update $alt → $env:V (installiert), Daten, planwerk://, Deinstallation: in Ordnung"
+          exit 0
+
+      - name: Echtes Update von Planwerk 1.2.0 – portabel
+        shell: pwsh
+        timeout-minutes: 10
+        env:
+          ALT: '1.2.0'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $alt = $env:ALT
+          $pdir = Join-Path $env:RUNNER_TEMP 'planwerk alt portabel'
+          Remove-Item $pdir -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force $pdir | Out-Null
+          $target = Join-Path $pdir 'Planwerk.exe'
+          $neu = Join-Path $pdir '.planwerk-update-test.exe'
+          Copy-Item "alt-$alt\Planwerk-$alt-portable.exe" $target
+          Copy-Item "release\Planwerk-$env:V-portable.exe" $neu
+          Remove-Item "$env:TEMP\planwerk-update.log" -ErrorAction SilentlyContinue
+          # Planwerk 1.2.0 (portabel) spielt die neue portable EXE mit dem Helfer des Update-Kerns ein
+          $env:SPHERE_UPDATE_TEST_OUT = "$PWD\update-$alt-portabel.json"
+          $p = Start-Process -FilePath $target -ArgumentList "--sphere-update-test=`"$neu`"" -PassThru
+          if (-not $p.WaitForExit(120000)) { throw "Portable Planwerk $alt hat sich für das Update nicht beendet" }
+          Remove-Item Env:SPHERE_UPDATE_TEST_OUT
+          Get-Content "update-$alt-portabel.json"
+          $ut = Get-Content "update-$alt-portabel.json" -Raw | ConvertFrom-Json
+          if (-not $ut.ok -or $ut.version -ne $alt -or $ut.mode -ne 'portable') { throw "Planwerk $alt hat das Update nicht als portable Version bereitgelegt" }
+          $backup = Join-Path $pdir '.Planwerk.vorherige-version.exe'
+          $running = $null
+          for ($i = 0; $i -lt 150; $i++) {
+            Start-Sleep -Seconds 1
+            $running = Get-CimInstance Win32_Process -Filter "Name = 'Planwerk.exe'" | Where-Object { $_.CommandLine -like '*--updated*' } | Select-Object -First 1
+            if ($running -and (Test-Path $backup) -and -not (Test-Path $neu)) { break }
+          }
+          $logFile = if ($ut.logFile) { $ut.logFile } else { "$env:TEMP\planwerk-update.log" }
+          $log = ''
+          if (Test-Path $logFile) { $log = Get-Content $logFile -Raw; Write-Host $log }
+          if ($log -notmatch 'Update eingespielt') { throw "Der Helfer von $alt meldet kein eingespieltes Update" }
+          if (-not (Test-Path $backup)) { throw 'Keine Sicherung der alten EXE' }
+          if (Test-Path $neu) { throw 'Neue EXE wurde nicht an ihren Platz gelegt' }
+          if ((Get-FileHash $target).Hash -ne (Get-FileHash "release\Planwerk-$env:V-portable.exe").Hash) { throw 'Am Platz liegt nicht die neue EXE' }
+          if (-not $running) { throw 'Die neue Version wurde nach dem Update nicht gestartet' }
+          Write-Host "$alt → $env:V (portabel), neu gestartet: $($running.CommandLine)"
+          Start-Sleep -Seconds 3
+          Get-Process Planwerk -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Sleep -Seconds 3
+          $p = Start-Process -FilePath $target -ArgumentList '--selftest', "`"$PWD\selbsttest-portabel-nach-$alt.json`"" -Wait -PassThru
+          Get-Content "selbsttest-portabel-nach-$alt.json"
+          if ($p.ExitCode -ne 0) { throw "Selbsttest der portablen EXE nach dem Update von $alt fehlgeschlagen" }
+          $st = Get-Content "selbsttest-portabel-nach-$alt.json" -Raw | ConvertFrom-Json
+          if ($st.version -ne $env:V -or $st.variant -ne 'portable') { throw 'Nach dem Update: Version oder Variante falsch' }
+          Write-Host "Echtes Update $alt → $env:V (portabel): in Ordnung"
+          exit 0
 
       - name: Prüfsummen
         id: hash

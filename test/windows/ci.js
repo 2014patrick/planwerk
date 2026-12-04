@@ -9,8 +9,12 @@
  *  2. Tausch der portablen .exe durch den Update-Kern (vendor/sphere-core),
  *     während die Datei gesperrt ist (wie durch einen Virenscanner): wartet und
  *     tauscht; bleibt sie zu lange gesperrt, bleibt die alte Version unverändert.
- *  3. Installer still: Installation, Verknüpfungen, Selbsttest «installiert».
- *  4. Deinstallation still: Programm weg, Daten bleiben.
+ *  3. Installer still: Installation, Verknüpfungen, Selbsttest «installiert» (Tresor mit Windows-Schutz in beide
+ *     Richtungen wie Planwerk 1.2, Verbund) – auch mit geerbtem PORTABLE_EXECUTABLE_FILE (bleibt «installiert»).
+ *  4. Verbund der installierten Version: Anmeldedatei, Link-Protokoll planwerk:// («"<exe>" -- "%1"»), ein Link wie
+ *     aus dem Browser kommt bei der laufenden App an, andere Apps werden aus einer Sitzung mit Administratorrechten
+ *     nicht gestartet, Beenden über das Schliessen des Fensters (kein Planwerk-Prozess bleibt übrig).
+ *  5. Deinstallation still: Programm weg, Daten bleiben, planwerk:// ausgetragen.
  *
  * Das Einspielen aus der echten App heraus (installiert und portabel) prüft
  * danach vendor/sphere-core/ci/windows-update-test.ps1 (release.yml).
@@ -37,8 +41,24 @@ const SETUP = path.join(REL, `Planwerk-Setup-${V}.exe`);
 const BASE = path.join(process.env.RUNNER_TEMP || os.tmpdir(), 'Planwerk für mich');
 const WORK = path.join(BASE, 'Downloads');
 const core = require(path.join(ROOT, 'vendor', 'sphere-core', 'electron', 'update', 'index.cjs'));
-// Nur für die Testsperre (wie ein Virenscanner) – Planwerk selbst startet nie PowerShell
+// Nur für die Testsperre (wie ein Virenscanner) und den Link «wie aus dem Browser» – Planwerk selbst startet nie PowerShell
 const PS = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+const SYS32 = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32');
+const PROTOKOLL_KEY = 'HKCU\\Software\\Classes\\planwerk';
+
+/** Standardwert von HKCU\Software\Classes\planwerk\shell\open\command (oder null). */
+function protokollBefehl() {
+  const r = spawnSync(path.join(SYS32, 'reg.exe'), ['query', `${PROTOKOLL_KEY}\\shell\\open\\command`, '/ve'], { encoding: 'utf8', windowsHide: true });
+  if (r.status !== 0) return null;
+  const line = String(r.stdout).split(/\r?\n/).find((l) => /REG_SZ/.test(l));
+  return line ? line.replace(/^.*?REG_SZ\s+/, '').trim() : null;
+}
+
+/** Laufende Planwerk.exe (alle Prozesse, auch Hilfsprozesse von Electron). */
+function planwerkProzesse() {
+  const r = spawnSync(path.join(SYS32, 'tasklist.exe'), ['/FI', 'IMAGENAME eq Planwerk.exe', '/FO', 'CSV', '/NH'], { encoding: 'utf8', windowsHide: true });
+  return String(r.stdout || '').split(/\r?\n/).filter((l) => /^"Planwerk\.exe"/i.test(l));
+}
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
@@ -77,10 +97,10 @@ function isHidden(file) {
   return at > 1 && /H/.test(line.slice(0, at - 1));
 }
 
-async function selftest(exe, label) {
+async function selftest(exe, label, env = {}) {
   const out = path.join(BASE, `selbsttest-${label}.json`);
   fs.rmSync(out, { force: true });
-  const r = spawnSync(exe, ['--selftest', out], { timeout: 240000, windowsHide: true });
+  const r = spawnSync(exe, ['--selftest', out], { timeout: 240000, windowsHide: true, env: { ...process.env, ...env } });
   let res = null;
   const read = () => { try { res = JSON.parse(fs.readFileSync(out, 'utf8')); return true; } catch { return false; } };
   // Der portable Starter entpackt zuerst – Ergebnis notfalls kurz abwarten
@@ -90,6 +110,9 @@ async function selftest(exe, label) {
   console.log(JSON.stringify(res, null, 2));
   assert.ok(res.ok, `Selbsttest «${label}» fehlgeschlagen`);
   assert.strictEqual(res.version, V, 'Version');
+  // Tresor: Windows-Schutz (DPAPI, synchrone Schnittstelle wie bis 1.2) – key.bin in beide Richtungen lesbar
+  assert.ok(res.checks.tresor && res.checks.tresor.ok && res.checks.tresor.device === 'sync' && res.checks.tresor.protected === true, 'Tresor ohne Windows-Schutz');
+  assert.ok(res.checks.verbund && res.checks.verbund.ok, 'Verbund im Selbsttest');
   return res;
 }
 
@@ -134,6 +157,8 @@ async function step(name, fn) {
     const res = await selftest(exe, 'portabel');
     assert.strictEqual(res.variant, 'portable');
     assert.ok(res.checks.update && res.checks.update.ok && res.checks.update.mode === 'portable', 'Update-Kern erkennt die portable Version');
+    assert.strictEqual(res.checks.verbund.art, 'portable', 'Verbund: Art');
+    assert.strictEqual(res.checks.verbund.exe, exe, 'Verbund: die portable .exe selbst (nicht der Entpack-Ordner)');
     assert.ok(!fs.existsSync(`${exe}:Zone.Identifier`), 'Markierung wurde nicht entfernt');
   });
 
@@ -195,14 +220,80 @@ async function step(name, fn) {
     const res = await selftest(installedExe, 'installiert');
     assert.strictEqual(res.variant, 'installed');
     assert.ok(res.checks.update && res.checks.update.ok && res.checks.update.mode === 'installer', 'Update-Kern erkennt die installierte Version');
+    assert.strictEqual(res.checks.verbund.art, 'installer', 'Verbund: Art');
+    assert.strictEqual(res.checks.verbund.befehl, `"${installedExe}" -- "%1"`, 'Verbund: Befehl für planwerk://');
+    // Von einer portablen App gestartet (geerbtes PORTABLE_EXECUTABLE_FILE): Planwerk bleibt «installiert»
+    const other = path.join(BASE, 'Andere App', 'Zenit.exe');
+    const inh = await selftest(installedExe, 'geerbt', { PORTABLE_EXECUTABLE_FILE: other, PORTABLE_EXECUTABLE_DIR: path.dirname(other) });
+    assert.strictEqual(inh.variant, 'installed', 'mit geerbter PORTABLE_EXECUTABLE_FILE nicht mehr «installiert»');
+    assert.strictEqual(inh.inherited, true, 'geerbte Variable nicht erkannt');
+    assert.strictEqual(inh.checks.verbund.art, 'installer', 'Verbund mit geerbter Variable');
     fs.mkdirSync(path.dirname(dataMarker), { recursive: true });
     fs.writeFileSync(dataMarker, 'Daten');
   });
 
-  await step('Deinstallation still: Programm weg, Daten bleiben', async () => {
+  await step('Verbund (installiert): Anmeldedatei, planwerk://, Link wie aus dem Browser, Beenden', async () => {
+    const dir = path.join(BASE, 'Verbund Test');
+    fs.mkdirSync(dir, { recursive: true });
+    const out = path.join(dir, 'ergebnis.json');
+    const env = { ...process.env, PLANWERK_VERBUND_TEST_OUT: out };
+    const read = () => { try { return JSON.parse(fs.readFileSync(out, 'utf8')); } catch { return null; } };
+    const p = spawn(installedExe, [], { env: { ...env, PLANWERK_VERBUND_TEST_STARTEN: 'zenit' }, stdio: 'ignore', windowsHide: true });
+    let exited = null;
+    p.once('exit', (code) => { exited = code; });
+    try {
+      await waitFor(() => { const r = read(); return !!(r && r.bereit); }, 90000, 'Verbund-Test bereit');
+      const r = read();
+      console.log(JSON.stringify(r, null, 2));
+      assert.strictEqual(r.version, V);
+      assert.strictEqual(r.variant, 'installed');
+      assert.strictEqual(r.art, 'installer');
+      assert.strictEqual(r.verbundExe, installedExe);
+      assert.ok(r.anmeldung && (r.anmeldung.geschrieben || r.anmeldung.grund === 'unverändert'), `Anmeldedatei: ${JSON.stringify(r.anmeldung)}`);
+      assert.ok(r.protokoll && r.protokoll.registriert, `planwerk:// nicht eingetragen (${r.protokoll && r.protokoll.grund})`);
+      // Aus einer Sitzung mit Administratorrechten (GitHub-Runner) startet der Verbund keine andere App
+      assert.ok(r.starten && r.starten.ok === false && ['erhoeht', 'nicht-installiert'].includes(r.starten.grund), `Zenit-Start: ${JSON.stringify(r.starten)}`);
+      const liste = Array.isArray(r.liste) ? r.liste : [];
+      assert.ok(liste.some((e) => e.id === 'planwerk' && e.zustand === 'aktuell' && e.taste === 3), 'App-Leiste: Planwerk «aktuell» auf Alt+3');
+      assert.ok(liste.some((e) => e.id === 'zenit' && e.zustand === 'fehlt' && e.installierbar), 'App-Leiste: Zenit «Installieren»');
+      const regFile = path.join(process.env.LOCALAPPDATA, 'Sphere Interactive', 'Apps', 'planwerk.json');
+      const reg = JSON.parse(fs.readFileSync(regFile, 'utf8'));
+      console.log(JSON.stringify(reg));
+      assert.strictEqual(reg.exe, installedExe, 'Anmeldedatei: exe');
+      assert.strictEqual(reg.art, 'installer', 'Anmeldedatei: art');
+      assert.strictEqual(reg.version, V, 'Anmeldedatei: version');
+      assert.deepStrictEqual(reg.aktionen, ['aufgabe', 'oeffnen'], 'Anmeldedatei: aktionen');
+      assert.strictEqual(protokollBefehl(), `"${installedExe}" -- "%1"`, 'planwerk:// falsch eingetragen');
+      // Link wie aus dem Browser: Windows startet Planwerk über das Protokoll, die laufende App übernimmt ihn
+      const link = 'planwerk://aufgabe?v=2&titel=Aus%20dem%20Browser&faellig=2026-12-24&quelle=mail';
+      const sh = spawnSync(PS, ['-NoProfile', '-NonInteractive', '-Command', `Start-Process '${link}'`], { env, windowsHide: true, timeout: 60000 });
+      assert.strictEqual(sh.status, 0, 'Link liess sich nicht öffnen');
+      await waitFor(() => { const x = read(); return !!(x && Array.isArray(x.absichten) && x.absichten.length); }, 60000, 'Link bei der laufenden App');
+      const a = read().absichten;
+      console.log(JSON.stringify(a));
+      assert.deepStrictEqual(a.map((x) => [x.type, x.title, x.source, x.due]), [['task', 'Aus dem Browser', 'mail', '2026-12-24']], 'Link nicht richtig übernommen');
+      assert.strictEqual(exited, null, 'die erste Planwerk hat sich beendet');
+      // Beenden über das Schliessen des Fensters (WM_CLOSE, wie beim Abmelden) – danach darf nichts übrig bleiben
+      const t0 = Date.now();
+      spawnSync(path.join(SYS32, 'taskkill.exe'), ['/PID', String(p.pid)], { windowsHide: true, encoding: 'utf8' });
+      try { await waitFor(() => exited !== null, 30000, 'Beenden'); } catch { /* unten gemeldet */ }
+      console.log(`Beenden: ${exited !== null ? `Code ${exited} nach ${Date.now() - t0} ms` : 'nicht beendet'}`);
+      await sleep(3000);
+      const rest = planwerkProzesse();
+      assert.ok(exited !== null, 'Planwerk hat sich auf WM_CLOSE nicht beendet');
+      assert.deepStrictEqual(rest, [], `Planwerk-Prozesse übrig: ${rest.join(' | ')}`);
+    } finally {
+      if (exited === null) try { p.kill(); } catch { /* egal */ }
+      spawnSync(path.join(SYS32, 'taskkill.exe'), ['/F', '/IM', 'Planwerk.exe', '/T'], { windowsHide: true });
+    }
+  });
+
+  await step('Deinstallation still: Programm weg, Daten bleiben, planwerk:// ausgetragen', async () => {
+    assert.ok(protokollBefehl(), 'planwerk:// war vor dem Deinstallieren nicht eingetragen');
     spawnSync(path.join(installDir, 'Uninstall Planwerk.exe'), ['/S'], { timeout: 120000, windowsHide: true });
     await waitFor(() => !fs.existsSync(installedExe), 120000, 'Deinstallation');
     assert.ok(fs.existsSync(dataMarker), 'Daten wurden gelöscht!');
+    await waitFor(() => protokollBefehl() === null, 20000, 'planwerk:// beim Deinstallieren entfernt');
   });
 
   console.log('\n—— Ergebnis ——');
