@@ -26,11 +26,11 @@ Eine App von [Sphere Interactive](https://sphere-interactive.com).
 | Offline-Kopie | Auf verbundenen Geräten verschlüsselt (Geräteschlüssel, DPAPI), wird beim Entfernen des Geräts gelöscht |
 | Anhänge | Werden verschlüsselt gespeichert. Beim Öffnen: Dateien von anderen erhalten die «Aus dem Internet»-Markierung (Windows warnt wie bei einem Download), ausführbare Dateitypen öffnet Planwerk nie direkt |
 | App | Sandbox, Context Isolation, strikte CSP, kein Netzwerkzugriff der Oberfläche, keine Navigation, Electron-Fuses (kein RunAsNode, ASAR-Integrität) |
-| Updates | GitHub Releases, Ed25519-signiertes Manifest + SHA-512 der .exe und des Installers, kein Downgrade. Signiert wird in einem eigenen Job ohne npm-Pakete; der Windows-Build sieht den Schlüssel nie. |
+| Updates | GitHub Releases im öffentlichen Repo [planwerk-releases](https://github.com/2014patrick/planwerk-releases), Ed25519-signiertes Manifest + SHA-512 der .exe und des Installers, kein Downgrade. Eingespielt wird ohne PowerShell und ohne Skripte (gemeinsamer Update-Kern in `vendor/sphere-core/`): installiert startet der geprüfte Installer direkt, portabel tauscht ein eigener Helfer die .exe; bei einem Fehler bleibt die bisherige Version. Signiert wird in einem eigenen Job ohne npm-Pakete; der Windows-Build sieht den Schlüssel nie. |
 | Verknüpfungen | Verschlüsselte Dateien (AES-256-GCM) in einem lokalen Ordner, Schlüssel nur per Verknüpfungscode. Links `planwerk://` öffnen nur die Schnell-Erfassung – nichts passiert ohne Bestätigung. |
 
-Tests: `npm test` (Modell, Speicher, Echtzeit-Notizen, Netzwerk inkl. Angriffsszenarien, Updater, Verknüpfungen, Schnell-Erfassung).
-Unter Windows zusätzlich vor jedem Release: `test/windows/ci.js` (siehe unten).
+Tests: `npm test` (Modell, Speicher, Echtzeit-Notizen, Netzwerk inkl. Angriffsszenarien, Updater inkl. Einspielen über den Update-Kern, Verknüpfungen, Schnell-Erfassung).
+Unter Windows zusätzlich vor jedem Release: `test/windows/ci.js` und das Update aus der gebauten App heraus (`vendor/sphere-core/ci/windows-update-test.ps1`, siehe unten).
 
 ## Entwicklung
 
@@ -48,29 +48,36 @@ npm run dist       # portable .exe und Installer in release/ (Installer nur unte
 | Datei | `Planwerk-X.Y.Z-portable.exe` | `Planwerk-Setup-X.Y.Z.exe` |
 | Ort | wo die .exe liegt | `%LOCALAPPDATA%\Programs\planwerk` (ohne Administratorrechte) |
 | Startmenü / Desktop | – | ja |
-| Updates | tauscht die .exe aus | führt den neuen Installer still aus, sichert vorher den Programmordner und kopiert ihn bei einem Fehler zurück |
+| Updates | ein unsichtbarer Helfer tauscht die .exe nach dem Beenden aus (die alte bleibt versteckt als `.Planwerk.vorherige-version.exe` daneben) | startet den geprüften Installer still; er ersetzt die Programmdateien und behält die Daten |
 
-Beide: Mit Windows starten (Einstellungen → Allgemein), automatische Updates. Die installierte Version übernimmt beim ersten Start den zuletzt benutzten Datenordner (auch den der portablen Version). Deinstallieren lässt die Daten stehen.
+Beide: Mit Windows starten (Einstellungen → Allgemein), automatische Updates. Nach einem Update meldet Planwerk einmal, ob es geklappt hat; schlägt das Einspielen fehl, versucht es Planwerk höchstens dreimal erneut (ohne neuen Download) und zeigt danach den Weg zur Download-Seite. Die installierte Version übernimmt beim ersten Start den zuletzt benutzten Datenordner (auch den der portablen Version). Deinstallieren lässt die Daten stehen.
+
+Downloads: [github.com/2014patrick/planwerk-releases](https://github.com/2014patrick/planwerk-releases) (ab 1.2.0; bis 1.1.0 lagen sie hier).
 
 ## Neue Version veröffentlichen
 
-1. Version in `package.json` erhöhen (z. B. `1.1.1`) und `release-notes.md` anpassen
+1. Version in `package.json` und `package-lock.json` erhöhen (z. B. `npm version 1.2.1 --no-git-tag-version`) und `release-notes.md` anpassen
 2. Auf `main` pushen – danach läuft alles von selbst (`.github/workflows/release.yml`):
-   1. **Version prüfen** (Linux, Sekunden): Gibt es das Release schon? Dann Ende. Prüft auch, ob das Secret `UPDATE_SIGNING_KEY` zur App passt.
-   2. **Windows** (ohne Signaturschlüssel): Tests, portable .exe und Installer bauen und echt prüfen (`test/windows/ci.js`): Internet-Markierung, das Update-Skript von 1.0.1, gesperrte Dateien, stille Installation, Rückfall auf die alte Version, Deinstallation. Die beiden .exe kommen als unsichtbarer Release-Entwurf `build-<Lauf>` zum nächsten Schritt – kein Artefakt.
-   3. **Signieren** (Linux, ohne npm-Pakete): holt die .exe, vergleicht die SHA-256 mit dem Windows-Job, signiert `latest.json`, prüft es mit dem Prüfcode von Planwerk 1.0.x und 1.1+ (`scripts/verify-release.js`) und erstellt das Release `vX.Y.Z` (Tag automatisch).
+   1. **Version prüfen** (Linux, Sekunden): Gibt es `vX.Y.Z` schon (in `planwerk-releases` oder hier)? Dann Ende. Prüft auch die Secrets `UPDATE_SIGNING_KEY` (passt zur App?) und `RELEASES_TOKEN` (Zugriff auf `planwerk-releases`, Repo öffentlich und nicht leer).
+   2. **Windows** (ohne Signaturschlüssel und Token): Tests, portable .exe und Installer bauen und echt prüfen – `test/windows/ci.js` (Internet-Markierung, Selbsttests, Tausch bei gesperrter .exe, stille Installation, Deinstallation) und das **Update aus der gebauten App heraus**, installiert und portabel (`vendor/sphere-core/ci/windows-update-test.ps1`). Die beiden .exe kommen als unsichtbarer Release-Entwurf `build-<Lauf>` zum nächsten Schritt – kein Artefakt.
+   3. **Signieren** (Linux, ohne npm-Pakete): holt die .exe, vergleicht die SHA-256 mit dem Windows-Job, signiert `latest.json`, prüft es mit dem Prüfcode von Planwerk 1.0.x, 1.1.0 und der neuen Version (`scripts/verify-release.js`) und veröffentlicht `vX.Y.Z` in **`2014patrick/planwerk-releases`**. Übergang: Solange dieses Repo öffentlich ist, zusätzlich hier – Planwerk 1.0.x und 1.1.0 lesen Updates noch von hier. Danach prüft `scripts/check-published.js` jedes Release so, wie die Apps es sehen.
    4. **Aufräumen**: löscht den Entwurf `build-<Lauf>`, auch nach einem Fehler.
-3. Alle installierten Planwerk-Apps finden das Update innerhalb von 6 Stunden, prüfen die Signatur und installieren es beim nächsten Beenden oder Start.
+3. Alle installierten Planwerk-Apps finden das Update innerhalb von 6 Stunden, prüfen die Signatur und spielen es beim nächsten Beenden oder Start ein.
+
+Fehlt ein Release danach nur hier (Veröffentlichung abgebrochen), übernimmt der Job **Übergang** die geprüften Dateien aus `planwerk-releases` ohne neuen Build: *Actions → Release → Run workflow* mit Häkchen «Veröffentlichen».
 
 **GitHub Actions sparsam:** Bei jedem Push laufen nur die schnellen Linux-Tests (`ci.yml`, ca. 1 Minute; Änderungen an `.md`/`docs` lösen nichts aus).
-Windows läuft nur bei einer neuen Version oder von Hand (*Actions → Release → Run workflow*, ohne Häkchen «Veröffentlichen» = nur Test und Build).
+Windows läuft nur bei einer neuen Version oder von Hand (*Actions → Release → Run workflow*; ohne Häkchen «Veröffentlichen» – Standard – nur Test und Build).
 Keine Artefakte, kein npm-Cache, `npm ci --ignore-scripts`, Actions auf Commit-Hashes gepinnt.
 Dependabot (`.github/dependabot.yml`) schlägt Updates wöchentlich gebündelt vor.
 
-**Einmalig nötig:** Repository-Secret `UPDATE_SIGNING_KEY` mit dem Inhalt der privaten Schlüsseldatei
-(`planwerk-update-signing-key.pem`) anlegen: *Settings → Secrets and variables → Actions → New repository secret*.
-Der zugehörige öffentliche Schlüssel steckt in `electron/update-key.js`.
-Der private Schlüssel darf **nie** ins Repository.
+**Einmalig nötig** (*Settings → Secrets and variables → Actions → New repository secret*):
+- `UPDATE_SIGNING_KEY`: Inhalt der privaten Schlüsseldatei (`planwerk-update-signing-key.pem`). Der zugehörige öffentliche Schlüssel steckt in `electron/update-key.js`. Der private Schlüssel darf **nie** ins Repository.
+- `RELEASES_TOKEN`: fine-grained Personal Access Token – *Repository access*: nur `2014patrick/planwerk-releases`, *Permissions*: **Contents: Read and write** (Metadata: Read kommt automatisch dazu).
+
+`planwerk-releases` braucht mindestens einen Commit (z. B. die Download-Seite aus `release-repo/README.md`), sonst lässt sich dort kein Release anlegen.
+
+**Gemeinsamer Update-Kern:** `vendor/sphere-core/` ist eine Kopie des Update-Kerns von Sphere Interactive (mit Prüfsummen in `SPHERE-CORE.json`) – nie von Hand ändern. Die Linux-CI prüft die Kopie mit `node vendor/sphere-core/scripts/sync.mjs --check .`.
 
 ## Verknüpfungen mit anderen Apps
 
@@ -106,4 +113,4 @@ Dauerhafte Lösung später: Microsoft Artifact Signing (für Firmen in der Schwe
 - Standard: `%APPDATA%\Planwerk\data`
 - Portabel: Ordner `Planwerk-Daten` neben die .exe legen → verschlüsselte Daten liegen dort, pro PC/Windows-Konto in einem eigenen Unterordner (sync-sicher für Synology Drive/OneDrive). Vorhandene Daten werden beim ersten Start übernommen.
 - Wiederherstellungsschlüssel: Einstellungen → Daten & Sicherheit. Ohne ihn sind die Daten nach einem neu aufgesetzten Windows nicht mehr lesbar (DPAPI).
-- Firewall: Beim ersten Aktivieren des Host-Modus fragt Windows nach – «Private Netzwerke» erlauben. Standard-Port 47800.
+- Firewall: Beim ersten Aktivieren des Host-Modus fragt Windows nach – «Private Netzwerke» erlauben. Standard-Port 47800. Die portable .exe entpackt sich bei jedem Start in einen neuen temporären Ordner; die Freigabe gilt aber pro Pfad. Für den PC, der Host ist, darum die installierte Version verwenden.

@@ -15,11 +15,20 @@ const {
   app, BrowserWindow, ipcMain, session, shell, protocol, dialog, safeStorage,
   Notification, Menu, Tray, nativeImage, powerMonitor, clipboard,
 } = require('electron');
+const config = require('./config');
+const upd = require('../vendor/sphere-core/electron/update/index.cjs');
+
+// Update-Helfer der portablen Version: dieselbe Planwerk.exe, gestartet mit
+// «--planwerk-update-helfer=<Auftrag>». Er tauscht nach dem Beenden die .exe
+// aus und startet Planwerk neu – ohne Fenster, ohne Daten, ohne Einzelinstanz-
+// Sperre (die alte Instanz läuft beim Start noch). Darum ganz am Anfang, bevor
+// irgendetwas Daten, Fenster oder Pfade anfasst. Er beendet sich selbst.
+if (upd.runHelperModeIfRequested(app, { appId: config.UPDATE_APP_ID })) return;
+
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const crypto = require('crypto');
-const config = require('./config');
 const { SecureStore, writeAtomic } = require('./secure-file');
 const { Workspace, createWorkspaceData, repairWorkspace, OpError, noteView } = require('./model');
 const { WorkspaceStorage, readBundle, readBundleHeader, readFolder } = require('./storage');
@@ -30,7 +39,7 @@ const { HostServer } = require('./host');
 const { RemoteWorkspace, pair } = require('./client');
 const { RemoteCache } = require('./remote-cache');
 const { generateHostCertificate, lanAddresses, buildConnectionString, fpShort, validHost } = require('./net-util');
-const { Updater } = require('./updater');
+const { Updater, cleanupRules } = require('./updater');
 const { writeExport, readExport } = require('./export');
 const attachments = require('./attachments');
 const { Integrations, parseAppUrl } = require('./integrations');
@@ -48,9 +57,15 @@ const VARIANT = PORTABLE_FILE ? 'portable' : INSTALLED ? 'installed' : 'dev';
 const EXE_PATH = PORTABLE_FILE || (INSTALLED ? process.execPath : null);
 const ARGS = process.argv.slice(1);
 const SELFTEST = ARGS.includes('--selftest') ? ARGS[ARGS.indexOf('--selftest') + 1] || '' : null;
-const AUTOSTART = ARGS.includes('--autostart');
+// Update-Test aus der echten App (nur Build-Server): «--sphere-update-test=<datei>» wirkt nur zusammen
+// mit der Umgebungsvariable SPHERE_UPDATE_TEST_OUT. Legt die Datei als geladenes Update bereit und
+// beendet sich wie bei «Jetzt neu starten» – mit leerem Temp-Ordner, nie mit echten Daten.
+const UPDATE_TEST = SELFTEST === null ? upd.updateTestRequest() : null;
+let AUTOSTART = ARGS.includes('--autostart');
 
-app.setPath('userData', path.join(app.getPath('appData'), 'Planwerk'));
+app.setPath('userData', UPDATE_TEST
+  ? fs.mkdtempSync(path.join(os.tmpdir(), 'planwerk-update-test-'))
+  : path.join(app.getPath('appData'), 'Planwerk'));
 const APPDATA_DATA_DIR = path.join(app.getPath('userData'), 'data');
 const APP_STATE_FILE = path.join(app.getPath('userData'), 'app-state.json');
 const readAppState = () => { try { return JSON.parse(fs.readFileSync(APP_STATE_FILE, 'utf8')); } catch { return {}; } };
@@ -66,6 +81,7 @@ const hasData = (dir) => fs.existsSync(path.join(dir, 'core.sbx')) || fs.existsS
  */
 const DATA_DIR = (() => {
   if (SELFTEST !== null) return path.join(os.tmpdir(), `planwerk-selbsttest-${process.pid}`);
+  if (UPDATE_TEST) return path.join(app.getPath('userData'), 'data');
   const state = readAppState();
   const base = PORTABLE_DIR && path.join(PORTABLE_DIR, 'Planwerk-Daten');
   let dir = APPDATA_DATA_DIR;
@@ -85,7 +101,7 @@ const DATA_DIR = (() => {
 const RENDERER_DIR = path.join(__dirname, '..', 'dist', 'renderer');
 const ICON_PATH = path.join(__dirname, '..', 'build', 'icon.png');
 
-if (SELFTEST === null && !app.requestSingleInstanceLock()) {
+if (SELFTEST === null && !UPDATE_TEST && !app.requestSingleInstanceLock()) {
   app.quit();
   return;
 }
@@ -130,6 +146,15 @@ let localStore = null;
 let localState = null;
 let host = null;
 let updater = null;
+let updateCore = null;
+// Beenden: erst alles speichern, dann (falls bereit) das Update einspielen, dann wirklich beenden.
+let quitPromise = null;
+let quitReady = false;
+let quitExplicit = false; // vom Benutzer ausgelöst (Menü, Knopf, letztes Fenster zu) – nicht von Windows
+let quitForce = false; // «Jetzt neu starten»: Update auch ohne Automatik einspielen
+let pendingRelaunch = false;
+let relaunchArgs = [];
+let sessionEnding = false; // Windows fährt herunter / meldet ab → kein Update einspielen
 let integrations = null;
 let pendingRecovery = null;
 let servicesStarted = false;
@@ -436,6 +461,10 @@ function createWindow({ show = true } = {}) {
   win.on('resize', saveBounds);
   win.on('move', saveBounds);
   win.on('focus', () => win.flashFrame(false));
+  // Windows fährt herunter oder meldet ab: dann nie ein Update einspielen (es würde evtl. mittendrin
+  // abgebrochen) – ein bereitliegendes Update kommt beim nächsten Start.
+  win.on('query-session-end', () => { sessionEnding = true; });
+  win.on('session-end', () => { sessionEnding = true; });
   win.on('close', (e) => {
     // Als Host oder im Hintergrund-Modus weiterlaufen, statt die Verbindung zu kappen.
     const keep = (host && host.running && host.onlineCount() > 0) || (tray && localState && localState.ui.autostart && localState.ui.autostartHidden);
@@ -507,7 +536,7 @@ function updateTray() {
     { label: running ? `Host aktiv · ${host.onlineCount()} Gerät(e) verbunden` : 'Host inaktiv', enabled: false },
     { label: 'Host stoppen', enabled: !!running, click: () => stopHost() },
     { type: 'separator' },
-    { label: 'Beenden', click: () => { quitting = true; app.quit(); } },
+    { label: 'Beenden', click: () => quitApp({ explicit: true }) },
   ]));
 }
 
@@ -968,7 +997,7 @@ function registerIpc() {
     await unlockAndStart();
     return true;
   }, { whenLocked: true });
-  handle('app:quit', () => { quitting = true; app.quit(); return true; }, { whenLocked: true });
+  handle('app:quit', () => { quitApp({ explicit: true }); return true; }, { whenLocked: true });
 
   // ----- Sicherung (Passwort)
   handle('backup:export', async (password) => {
@@ -1042,13 +1071,13 @@ function registerIpc() {
   handle('update:state', () => updater.state);
   handle('update:check', () => updater.check());
   handle('update:install', () => {
-    if (updater.install({ relaunch: true })) {
-      quitting = true;
-      setTimeout(() => app.quit(), 300);
-      return true;
-    }
-    return false;
+    if (!updater || updater.state.status !== 'ready') return false;
+    // «Jetzt neu starten»: speichern, einspielen, neu starten. Nicht abwarten – die Oberfläche
+    // bekäme sonst nie eine Antwort. Klappt der Start nicht, öffnet sich die bisherige Version wieder.
+    quitApp({ explicit: true, relaunch: true, force: true });
+    return true;
   });
+  handle('update:dismissResult', () => updater.dismissResult());
 
   handle('shell:open', (url) => { openExternalSafe(str(url, 2000)); return true; });
 }
@@ -1151,39 +1180,153 @@ async function unlockAndStart({ reload = true } = {}) {
 }
 
 // ------------------------------------------------------------------ Updates --
-function initUpdater() {
+const UPDATE_DIR = () => path.join(app.getPath('temp'), 'planwerk-update');
+
+/**
+ * Gemeinsamer Update-Kern (vendor/sphere-core): spielt Updates ohne PowerShell ein,
+ * merkt sich das Ergebnis (update-status.json) und räumt beim Start auf.
+ */
+function createUpdateCore() {
+  return upd.createUpdateCore({
+    appId: config.UPDATE_APP_ID,
+    currentVersion: app.getVersion(),
+    mode: VARIANT === 'dev' ? null : VARIANT, // 'portable' | 'installed' (= Installer)
+    target: EXE_PATH,
+    statusFile: path.join(app.getPath('userData'), upd.STATUS_FILE),
+    cleanupRules: cleanupRules({ workDir: UPDATE_DIR(), variant: VARIANT, exePath: EXE_PATH }),
+  });
+}
+
+function createUpdater(core) {
   const updaterSession = session.fromPartition('sphere-updater', { cache: false });
   updaterSession.setPermissionRequestHandler((_wc, _p, cb) => cb(false));
-  updater = new Updater({
+  const u = new Updater({
     repo: config.UPDATE_REPO,
     currentVersion: app.getVersion(),
     publicKeyPem: UPDATE_KEY,
-    workDir: path.join(app.getPath('temp'), 'planwerk-update'),
+    workDir: UPDATE_DIR(),
     stateFile: path.join(app.getPath('userData'), 'update-state.json'),
-    exePath: EXE_PATH,
     variant: VARIANT,
+    core,
     fetchImpl: (url, init) => updaterSession.fetch(url, init),
   });
-  updater.on('state', (s) => send('update:state', s));
-  updater.restore();
-  const auto = () => { if (!localState || localState.ui.autoUpdate !== false) updater.check(); };
+  u.on('state', (s) => send('update:state', s));
+  return u;
+}
+
+async function initUpdater() {
+  // Ein Problem mit Updates darf Planwerk nie am Starten hindern – dann gibt es eben nur Hinweise.
+  try {
+    updateCore = createUpdateCore();
+  } catch (e) {
+    console.error('Update-Kern:', e);
+    updateCore = null;
+  }
+  updater = createUpdater(updateCore);
+  let cleaned = Promise.resolve([]);
+  try {
+    // Ergebnis des letzten Updates (einmal) – vor dem ersten Fenster: wurde Planwerk unsichtbar im
+    // Infobereich gestartet, startet es nach dem Update auch wieder so.
+    const last = updateCore ? updateCore.evaluateLastUpdate() : null;
+    if (last && Array.isArray(last.relaunchArgs) && last.relaunchArgs.includes('--autostart')) AUTOSTART = true;
+    updater.restore(last);
+    await updater.prepare(); // geprüftes Update von früher wieder bereitlegen – ohne neuen Download
+    if (updateCore) cleaned = updateCore.cleanupDownloads().catch(() => []);
+  } catch (e) {
+    console.error('Updates:', e);
+  }
+  const auto = () => { if (!localState || localState.ui.autoUpdate !== false) cleaned.then(() => updater.check()); };
   setTimeout(auto, 10000);
   setInterval(auto, config.UPDATE_INTERVAL_MS);
 }
 
 /**
  * Liegt schon ein geprüftes Update bereit (z. B. weil der PC mit offenem
- * Planwerk heruntergefahren wurde), wird es jetzt installiert – bevor das
+ * Planwerk heruntergefahren wurde), wird es jetzt eingespielt – bevor das
  * Fenster erscheint. Gibt true zurück, wenn Planwerk dafür beendet wird.
  */
 function installPendingAtStart() {
   if (!updater || updater.state.status !== 'ready' || !localState || localState.ui.autoUpdate === false) return false;
   // Ist diese Version schon einmal gescheitert, nicht beim Start blockieren – dann nur noch beim Beenden.
   if (updater.state.failed && updater.state.failed.version === updater.state.version) return false;
-  if (!updater.install({ relaunch: true })) return false;
-  quitting = true;
-  app.quit();
+  quitApp({ explicit: true, relaunch: true, args: AUTOSTART ? ['--autostart'] : [] });
   return true;
+}
+
+/** Build-Server: Einspielen aus der echten App heraus durchspielen (siehe UPDATE_TEST oben). */
+async function runUpdateTest() {
+  updateCore = createUpdateCore();
+  updater = createUpdater(updateCore);
+  const out = await upd.prepareUpdateTest(updateCore, UPDATE_TEST); // schreibt das Ergebnis fürs Prüfskript
+  if (!out.ok || !updater.adoptStaged()) {
+    app.exit(1);
+    return;
+  }
+  await quitApp({ explicit: true, relaunch: true, force: true });
+}
+
+// ---------------------------------------------------------------- Beenden --
+/**
+ * Beendet Planwerk – immer über diesen Weg (auch «before-quit» landet hier):
+ * zuerst alle Daten sichern, dann ein bereitliegendes Update einspielen und
+ * erst danach wirklich beenden.
+ */
+function quitApp({ explicit = false, relaunch = false, force = false, args = null } = {}) {
+  if (explicit) quitExplicit = true;
+  if (relaunch) pendingRelaunch = true;
+  if (force) quitForce = true;
+  if (Array.isArray(args)) relaunchArgs = args;
+  if (!quitPromise) quitPromise = doQuit();
+  return quitPromise;
+}
+
+function saveAndStop() {
+  try { if (notes) notes.flushAll(); } catch (e) { console.error(e); }
+  try { if (storage) storage.verifyAll(); } catch (e) { console.error(e); }
+  try { if (localStore) localStore.flush(); } catch (e) { console.error(e); }
+  for (const r of remotes.values()) { try { r.stop(); } catch (e) { console.error(e); } }
+  try { if (host) host.stop(); } catch (e) { console.error(e); }
+  try { if (integrations) integrations.close(); } catch (e) { console.error(e); }
+}
+
+async function doQuit() {
+  quitting = true;
+  saveAndStop(); // synchron, bevor irgendetwas anderes passiert
+  // Erst nach dem laufenden «before-quit» weitermachen: Ein app.quit() mitten darin setzt Electron danach
+  // wieder auf «beendet nicht» zurück – Planwerk liefe dann ohne Fenster weiter.
+  await new Promise((resolve) => setImmediate(resolve));
+  let started = false;
+  const ready = !!updater && updater.state.status === 'ready';
+  const wanted = ready && (quitForce || (!!localState && localState.ui.autoUpdate !== false && updater.autoInstallAllowed()));
+  // Nie beim Herunterfahren von Windows. Ohne Fenster (nur im Infobereich) lässt sich das nicht
+  // erkennen – dann nur, wenn der Benutzer selbst beendet hat.
+  const safeMoment = !sessionEnding && (quitExplicit || BrowserWindow.getAllWindows().length > 0);
+  if (wanted && safeMoment) {
+    for (const w of BrowserWindow.getAllWindows()) { try { w.hide(); } catch { /* egal */ } }
+    try { if (tray) { tray.destroy(); tray = null; } } catch { /* egal */ }
+    try {
+      const r = await updater.install({ relaunch: pendingRelaunch, relaunchArgs });
+      started = !!r.started;
+      if (!started) console.warn('Update nicht gestartet:', r.error);
+    } catch (e) {
+      console.warn('Update nicht gestartet:', e.message);
+    }
+  }
+  if (UPDATE_TEST && !started) {
+    app.exit(1);
+    return;
+  }
+  // «Jetzt neu starten» bzw. Einspielen beim Start: klappt der Start nicht, die bisherige Version wieder öffnen
+  if (pendingRelaunch && !started) relaunchSelf();
+  quitReady = true;
+  app.quit();
+}
+
+function relaunchSelf() {
+  try {
+    if (PORTABLE_FILE) app.relaunch({ execPath: PORTABLE_FILE, args: relaunchArgs.slice() });
+    else app.relaunch({ args: relaunchArgs.slice() });
+  } catch { /* dann eben von Hand starten */ }
 }
 
 // ------------------------------------------------------- System-Funktionen --
@@ -1280,11 +1423,16 @@ async function runSelftest(outFile) {
       return { files: fs.readdirSync(dir).length };
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
-  await check('powershell', () => {
-    if (process.platform !== 'win32') return { skipped: true };
-    const ps = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-    if (!fs.existsSync(ps)) throw new Error('PowerShell fehlt');
-    return {};
+  await check('update', () => {
+    // Updates laufen über den gemeinsamen Kern (ohne PowerShell). Die portable .exe muss sich bei jedem
+    // Start in einen eigenen Ordner entpacken (electron-builder: portable.unpackDirName: true), sonst
+    // lehnt der Kern das Einspielen ab.
+    if (VARIANT === 'dev' || process.platform !== 'win32') return { skipped: true, variant: VARIANT };
+    const c = upd.createUpdateCore({ appId: config.UPDATE_APP_ID, currentVersion: app.getVersion(), mode: VARIANT, target: EXE_PATH });
+    if (!c.supported()) throw new Error(`Automatische Updates werden hier nicht unterstützt (${VARIANT})`);
+    const launchDir = path.dirname(process.execPath);
+    if (VARIANT === 'portable' && !upd.isNsisLaunchDir(launchDir)) throw new Error(`Die portable .exe entpackt sich in einen festen Ordner (${launchDir}) – portable.unpackDirName: true fehlt`);
+    return { mode: c.mode, core: upd.CORE_VERSION, launchDir };
   });
   await check('renderer', () => {
     if (!fs.existsSync(path.join(RENDERER_DIR, 'index.html'))) throw new Error('Oberfläche fehlt');
@@ -1297,6 +1445,7 @@ async function runSelftest(outFile) {
 
 // ---------------------------------------------------------------- Lebenszyklus --
 app.on('second-instance', (_e, argv) => {
+  if (quitting) return; // Planwerk wird gerade beendet (evtl. für ein Update)
   showWindow();
   pushIntent(intentFromArgv(argv));
 });
@@ -1304,6 +1453,7 @@ app.on('second-instance', (_e, argv) => {
 app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
   if (SELFTEST !== null) { await runSelftest(SELFTEST); return; }
+  if (UPDATE_TEST) { await runUpdateTest(); return; }
   clearMarkOfTheWeb();
   try {
     initData();
@@ -1313,7 +1463,7 @@ app.whenReady().then(async () => {
   }
   hardenSessions();
   registerIpc();
-  initUpdater();
+  await initUpdater();
   if (!locked && installPendingAtStart()) return;
   pushIntent(intentFromArgv(process.argv));
   createWindow({ show: !(AUTOSTART && localState && localState.ui.autostartHidden) || !!locked });
@@ -1322,19 +1472,13 @@ app.whenReady().then(async () => {
 });
 
 app.on('window-all-closed', () => {
-  if (!(tray && ((host && host.running) || (localState && localState.ui.autostart)))) app.quit();
+  if (!(tray && ((host && host.running) || (localState && localState.ui.autostart)))) quitApp({ explicit: true });
 });
 
-app.on('before-quit', () => {
-  quitting = true;
-  try { if (notes) notes.flushAll(); } catch (e) { console.error(e); }
-  try { if (storage) storage.verifyAll(); } catch (e) { console.error(e); }
-  try { if (localStore) localStore.flush(); } catch (e) { console.error(e); }
-  for (const r of remotes.values()) r.stop();
-  if (host) host.stop();
-  if (integrations) integrations.close();
-  // Heruntergeladenes Update beim Beenden still installieren.
-  if (updater && updater.state.status === 'ready' && localState && localState.ui.autoUpdate !== false && updater.autoInstallAllowed()) {
-    updater.install({ relaunch: false });
-  }
+// Jedes Beenden (Menü, Fenster, Windows) läuft über quitApp(): erst speichern, dann ggf. das Update
+// einspielen, dann erst wirklich beenden (siehe doQuit).
+app.on('before-quit', (e) => {
+  if (quitReady) return;
+  e.preventDefault();
+  quitApp();
 });

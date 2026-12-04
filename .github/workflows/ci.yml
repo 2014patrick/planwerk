@@ -37,5 +37,7 @@ jobs:
       - run: npm ci --ignore-scripts
       - name: Tests (Modell, Speicher, Echtzeit-Notizen, Netzwerk/Sicherheit, Updater, Verknüpfungen)
         run: npm test
+      - name: Kopie des Update-Kerns unverändert (vendor/sphere-core)
+        run: node vendor/sphere-core/scripts/sync.mjs --check .
       - name: Oberfläche bauen
         run: npm run build:ui

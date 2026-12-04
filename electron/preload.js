@@ -90,6 +90,7 @@ contextBridge.exposeInMainWorld('planwerk', {
     state: () => call('update:state'),
     check: () => call('update:check'),
     install: () => call('update:install'),
+    dismissResult: () => call('update:dismissResult'),
   },
   openExternal: (url) => call('shell:open', url),
   on: (channel, cb) => {

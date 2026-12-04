@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { WifiOff, Eye, RefreshCw, AlertTriangle, X } from 'lucide-react';
+import { WifiOff, Eye, RefreshCw, AlertTriangle, X, CheckCircle2, ExternalLink } from 'lucide-react';
 import { useApp } from './store.jsx';
 import Sidebar from './components/Sidebar.jsx';
 import ProjectView from './components/ProjectView.jsx';
@@ -87,6 +87,7 @@ export default function App() {
     <div className="app" data-density={ui.density || 'normal'}>
       <Sidebar />
       <main className="main">
+        <UpdateResultBanner />
         {warnings.length > 0 && activeWs === 'local' && (
           <div className="offline-banner warn">
             <AlertTriangle size={15} />
@@ -115,6 +116,37 @@ export default function App() {
       <JoinRequests />
       <ConfirmHost />
       <Toasts />
+    </div>
+  );
+}
+
+/** Nach einem Update einmal: hat es geklappt? (Ergebnis kommt vom Hauptprozess, siehe updater.js) */
+function UpdateResultBanner() {
+  const { api, updateState: u, ui } = useApp();
+  const r = u && u.lastResult;
+  if (!r) return null;
+  const dismiss = () => api.update.dismissResult().catch(() => {});
+  if (r.ok) {
+    return (
+      <div className="update-banner ok" role="status">
+        <CheckCircle2 size={15} />
+        <span className="grow">Planwerk ist jetzt auf Version <b>{r.version}</b>.</span>
+        <button className="btn sm" onClick={dismiss}>OK</button>
+      </div>
+    );
+  }
+  const retry = !r.blocked && ui.autoUpdate !== false;
+  return (
+    <div className="update-banner warn" role="alert">
+      <AlertTriangle size={15} />
+      <span className="grow">
+        Das Update auf Version <b>{r.version}</b> konnte nicht eingespielt werden.{r.error ? ` Grund: ${r.error}.` : ''} Deine Daten sind nicht betroffen.{' '}
+        {retry
+          ? 'Planwerk versucht es beim nächsten Beenden nochmals – ohne neuen Download.'
+          : 'Lade die neue Version von der Download-Seite und installiere sie von Hand (Planwerk vorher beenden).'}
+      </span>
+      <button className={retry ? 'btn sm' : 'btn sm primary'} onClick={() => api.openExternal(u.releaseUrl).catch(() => {})}><ExternalLink size={14} />Zur Download-Seite</button>
+      <button className="btn sm" onClick={dismiss}>Schliessen</button>
     </div>
   );
 }

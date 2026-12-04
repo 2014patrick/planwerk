@@ -465,7 +465,7 @@ function UpdatesTab() {
           : <button className="btn" disabled={['checking', 'downloading'].includes(u.status)} onClick={() => api.update.check()}><RefreshCw size={15} />Prüfen</button>}
       </div>
       {u.status === 'downloading' && <div className="progress" style={{ marginBottom: 16 }}><div style={{ width: `${u.progress}%` }} /></div>}
-      {u.status === 'ready' && u.error && <div className="panel attention"><div className="hint"><AlertTriangle size={13} /> {u.error} Planwerk bleibt offen und versucht es beim Beenden erneut.</div></div>}
+      {u.status === 'ready' && u.error && <div className="panel attention"><div className="hint"><AlertTriangle size={13} /> {u.error} Planwerk versucht es beim nächsten Beenden erneut.</div></div>}
       {u.installed && <div className="panel"><CheckCircle2 size={15} color="var(--success)" /> Update auf Version {u.installed.version} wurde erfolgreich installiert{u.installed.from ? ` (vorher ${u.installed.from})` : ''}.</div>}
       {u.failed && u.failed.version === u.version && (
         <div className="panel attention">
@@ -475,6 +475,7 @@ function UpdatesTab() {
               ? 'Planwerk hat es dreimal versucht und installiert diese Version nicht mehr automatisch. Lade bitte den Installer von GitHub und führe ihn aus (Planwerk vorher beenden).'
               : 'Planwerk hat es dreimal versucht und installiert diese Version nicht mehr automatisch. Lade sie bitte von GitHub und ersetze die .exe von Hand (Planwerk vorher beenden).')
             : `Versuch ${u.failed.attempts} von 3 – Planwerk versucht es beim nächsten Beenden erneut, ohne neu herunterzuladen.`}</div>
+          {u.failed.error && <div className="hint" style={{ marginTop: 6 }}>Grund: {u.failed.error}</div>}
           {u.failed.log && <pre className="log-box">{u.failed.log}</pre>}
           <button className="btn sm" onClick={() => api.openExternal(u.releaseUrl)}><ExternalLink size={14} />Download-Seite öffnen</button>
         </div>

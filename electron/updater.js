@@ -3,61 +3,100 @@
  * Automatische Updates über GitHub Releases – portable .exe und Installer.
  *
  * Ablauf:
- *  1. Neuestes Release über die GitHub-API abfragen
+ *  1. Neuestes Release über die GitHub-API abfragen (config.UPDATE_REPO, ab 1.2.0
+ *     das öffentliche Repo «planwerk-releases»)
  *  2. latest.json laden und die Ed25519-Signatur prüfen (öffentlicher Schlüssel
  *     ist fest in der App eingebaut). Nur höhere Versionen werden akzeptiert.
  *  3. Datei herunterladen, Grösse + SHA-512 gegen das signierte Manifest prüfen
- *  4. Installieren: beim Beenden, beim nächsten Start oder per Klick.
- *     Portabel: .exe austauschen (alte bleibt bis zum Erfolg als Sicherung).
- *     Installiert: Installer still ausführen, Programmordner vorher sichern
- *     und bei einem Fehler zurückkopieren.
- *  5. Beim nächsten Start wird geprüft, ob die neue Version wirklich läuft.
- *     Schlägt die Installation 3× fehl, wird nicht mehr automatisch installiert
- *     und Planwerk zeigt einen Hinweis (statt jedes Mal neu herunterzuladen).
+ *     und dem gemeinsamen Update-Kern übergeben (vendor/sphere-core, core.stage).
+ *  4. Einspielen beim Beenden, beim nächsten Start oder per Klick – über den Kern,
+ *     ohne PowerShell und ohne Skripte:
+ *       installiert: das geprüfte Setup wird direkt gestartet («--updated /S»).
+ *         Es beendet Planwerk, ersetzt die Programmdateien, behält die Daten.
+ *       portabel: Planwerk startet sich selbst ein zweites Mal als unsichtbaren
+ *         Helfer. Er wartet, bis Planwerk beendet ist, prüft die neue .exe
+ *         nochmals, tauscht sie aus (die alte bleibt versteckt als Sicherung)
+ *         und stellt bei einem Fehler die alte wieder her.
+ *  5. Beim nächsten Start: Hat es geklappt? Das wird einmal gemeldet. Schlägt
+ *     das Einspielen 3× fehl, wird diese Version nicht mehr automatisch
+ *     eingespielt (Hinweis in den Einstellungen) – ohne erneuten Download.
  */
 const fs = require('fs');
+const fsp = require('fs/promises');
+const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
-const { spawnSync } = require('child_process');
 const { EventEmitter } = require('events');
 const { verifyManifest, compareVersions } = require('./update-manifest');
 
 const ALLOWED_DOWNLOAD_HOSTS = ['github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com', 'api.github.com'];
 const MAX_ATTEMPTS = 3;
 
+/** SHA-512 einer Datei (als Buffer), ohne den Hauptprozess zu blockieren. */
 function sha512File(file) {
-  const h = crypto.createHash('sha512');
-  const fd = fs.openSync(file, 'r');
-  try {
-    const buf = Buffer.alloc(1024 * 1024);
-    let n;
-    while ((n = fs.readSync(fd, buf, 0, buf.length, null)) > 0) h.update(buf.subarray(0, n));
-  } finally { fs.closeSync(fd); }
-  return h.digest();
+  return new Promise((resolve, reject) => {
+    const h = crypto.createHash('sha512');
+    fs.createReadStream(file)
+      .on('data', (c) => h.update(c))
+      .on('error', reject)
+      .on('end', () => resolve(h.digest()));
+  });
+}
+
+const sameHash = (a, b64) => {
+  const b = Buffer.from(String(b64 || ''), 'base64');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+};
+
+const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * Aufräum-Regeln für den Kern (core.cleanupDownloads beim Start). Gelöscht werden nur genau diese Namen:
+ *  - geladene Updates, die nicht neuer sind als die laufende Version, und halbe Downloads (.part)
+ *  - Skripte und Angaben des PowerShell-Updaters bis 1.1.0 (nach 10 Minuten)
+ *  - Reste des PowerShell-Updaters bis 1.1.0 neben dem Programm (nach 1 Stunde):
+ *    portabel «Planwerk.exe.old», installiert der Ordner «planwerk.update-sicherung»
+ */
+function cleanupRules({ workDir, variant, exePath }) {
+  const rules = [
+    { dir: workDir, match: /^Planwerk-(?:Setup-)?(?<version>\d+\.\d+\.\d+)\.exe(?:\.(?<partial>part))?$/ },
+    { dir: workDir, match: /^(?:apply-update|start-update)\.(?:ps1|json)$/, minAgeMs: 10 * 60 * 1000 },
+  ];
+  if (variant === 'portable' && exePath) {
+    rules.push({ dir: path.dirname(exePath), match: new RegExp(`^${escapeRe(path.basename(exePath))}\\.old$`, 'i'), minAgeMs: 60 * 60 * 1000 });
+  }
+  if (variant === 'installed' && exePath) {
+    const dir = path.dirname(exePath);
+    rules.push({ dir: path.dirname(dir), match: new RegExp(`^${escapeRe(path.basename(dir))}\\.update-sicherung$`, 'i'), minAgeMs: 60 * 60 * 1000 });
+  }
+  return rules;
 }
 
 class Updater extends EventEmitter {
   /**
    * @param {object} o
+   * @param {string} o.repo                 GitHub-Repo mit den Releases (owner/name)
    * @param {'portable'|'installed'|'dev'} o.variant
-   * @param {string|null} o.exePath   portable: die .exe; installiert: Planwerk.exe im Programmordner
-   * @param {string} o.workDir        Download-Ordner
-   * @param {string} [o.stateFile]    merkt sich fertige Downloads und Installationsversuche
+   * @param {string} o.workDir              Download-Ordner
+   * @param {string} [o.stateFile]          merkt sich fertige Downloads und Installationsversuche
+   * @param {object} [o.core]               gemeinsamer Update-Kern (createUpdateCore) – ohne ihn nur Hinweise
    */
-  constructor({ repo, currentVersion, publicKeyPem, workDir, exePath, fetchImpl, variant = exePath ? 'portable' : 'dev', stateFile = null, platform = process.platform, spawnSyncImpl = spawnSync }) {
+  constructor({ repo, currentVersion, publicKeyPem, workDir, fetchImpl, variant = 'dev', stateFile = null, core = null, logFile = null }) {
     super();
-    this.platform = platform;
-    this.spawnSync = spawnSyncImpl;
     this.repo = repo;
     this.currentVersion = currentVersion;
     this.publicKeyPem = publicKeyPem;
     this.workDir = workDir;
-    this.exePath = exePath;
     this.variant = variant;
     this.fetch = fetchImpl;
+    this.core = core;
     this.stateFile = stateFile || path.join(workDir, 'update-state.json');
-    const canInstall = !!exePath && (variant === 'portable' || variant === 'installed');
-    this.state = { status: 'idle', current: currentVersion, version: null, notes: '', progress: 0, error: null, checkedAt: null, canInstall, variant, releaseUrl: `https://github.com/${repo}/releases/latest`, installed: null, failed: null };
+    this.logFile = logFile || (core ? core.paths().logFile : path.join(os.tmpdir(), 'planwerk-update.log'));
+    const canInstall = !!core && core.supported() && (variant === 'portable' || variant === 'installed');
+    this.state = {
+      status: 'idle', current: currentVersion, version: null, notes: '', progress: 0, error: null, checkedAt: null,
+      canInstall, variant, releaseUrl: `https://github.com/${repo}/releases/latest`, installed: null, failed: null, lastResult: null,
+    };
     this.readyFile = null;
     this.busy = false;
   }
@@ -76,52 +115,96 @@ class Updater extends EventEmitter {
   }
 
   /**
-   * Beim Start: War die letzte Installation erfolgreich? Liegt ein geprüftes
-   * Update schon bereit (kein erneuter Download)?
+   * Beim Start (vor dem ersten Fenster): Hat das letzte Einspielen geklappt?
+   * @param {object|null} last  Ergebnis von core.evaluateLastUpdate() (Status-Datei des Kerns) oder null
    */
-  restore() {
+  restore(last = null) {
     const s = this.load();
     let changed = false;
     if (s.pending) {
-      if (compareVersions(this.currentVersion, s.pending.version) >= 0) {
-        this.set({ installed: { version: this.currentVersion, from: s.pending.from, at: Date.now() } });
-        delete s.pending;
+      const p = s.pending;
+      if (compareVersions(this.currentVersion, p.version) >= 0) {
+        const from = p.from || null;
+        this.set({ installed: { version: this.currentVersion, from, at: Date.now() }, lastResult: { ok: true, version: this.currentVersion, from } });
         delete s.ready;
         delete s.failed;
-        changed = true;
       } else {
-        // Installation hat nicht geklappt
-        const attempts = (s.failed && s.failed.version === s.pending.version ? s.failed.attempts : 0) + 1;
-        s.failed = { version: s.pending.version, attempts, at: Date.now(), log: this.readLog() };
-        delete s.pending;
-        changed = true;
+        // Einspielen hat nicht geklappt – die bisherige Version läuft noch
+        const error = (last && !last.ok && last.version === p.version && last.error) || null;
+        const attempts = (s.failed && s.failed.version === p.version ? s.failed.attempts : 0) + 1;
+        s.failed = { version: p.version, attempts, at: Date.now(), error, log: this.readLog() };
+        this.set({ lastResult: { ok: false, version: p.version, from: this.currentVersion, error, attempts, blocked: attempts >= MAX_ATTEMPTS } });
       }
+      delete s.pending;
+      changed = true;
+    } else if (last) {
+      // Nur die Status-Datei des Kerns (z. B. der Start des Einspielens scheiterte schon beim Beenden –
+      // dieser Versuch ist bereits gezählt).
+      const f = s.failed && s.failed.version === last.version ? s.failed : null;
+      this.set({
+        lastResult: last.ok
+          ? { ok: true, version: this.currentVersion, from: last.from || null }
+          : { ok: false, version: last.version, from: this.currentVersion, error: last.error || (f && f.error) || null, attempts: f ? f.attempts : null, blocked: !!f && f.attempts >= MAX_ATTEMPTS },
+      });
     }
-    if (s.ready && s.ready.file && compareVersions(s.ready.version, this.currentVersion) > 0 && s.ready.variant === this.variant) {
-      try {
-        const st = fs.statSync(s.ready.file);
-        if (st.size === s.ready.size && crypto.timingSafeEqual(sha512File(s.ready.file), Buffer.from(s.ready.sha512, 'base64'))) {
-          this.readyFile = s.ready.file;
-          this.set({ status: 'ready', version: s.ready.version, notes: s.ready.notes || '', progress: 100 });
-        } else { delete s.ready; changed = true; }
-      } catch { delete s.ready; changed = true; }
-    } else if (s.ready) { delete s.ready; changed = true; }
-    if (s.failed) this.set({ failed: { version: s.failed.version, attempts: s.failed.attempts, log: s.failed.log || '', blocked: s.failed.attempts >= MAX_ATTEMPTS } });
+    if (s.failed) this.set({ failed: { version: s.failed.version, attempts: s.failed.attempts, error: s.failed.error || null, log: s.failed.log || '', blocked: s.failed.attempts >= MAX_ATTEMPTS } });
     if (changed) this.save(s);
+    return this.state;
+  }
+
+  /**
+   * Beim Start: Ein früher geladenes und geprüftes Update wieder bereitlegen –
+   * ohne neuen Download. Die Datei wird dafür nochmals gegen das signierte
+   * Manifest (Grösse + SHA-512) geprüft.
+   */
+  async prepare() {
+    const s = this.load();
+    const r = s.ready;
+    if (!r || !r.file) return this.state;
+    let ok = false;
+    try {
+      if (this.state.canInstall && r.variant === this.variant && compareVersions(r.version, this.currentVersion) > 0) {
+        const st = await fsp.stat(r.file);
+        ok = st.isFile() && st.size === r.size && sameHash(await sha512File(r.file), r.sha512);
+      }
+    } catch { ok = false; }
+    if (!ok) {
+      const now = this.load();
+      delete now.ready;
+      this.save(now);
+      return this.state;
+    }
+    try {
+      await this.core.stage({ file: r.file, version: r.version, size: r.size });
+    } catch (e) {
+      const now = this.load();
+      delete now.ready;
+      this.save(now);
+      this.set({ status: 'error', error: e.message || String(e) });
+      return this.state;
+    }
+    this.readyFile = r.file;
+    this.set({ status: 'ready', version: r.version, notes: r.notes || '', progress: 100, error: null });
     return this.state;
   }
 
   readLog() {
     try {
-      const log = fs.readFileSync(path.join(require('os').tmpdir(), 'planwerk-update.log'), 'utf8');
+      const log = fs.readFileSync(this.logFile, 'utf8');
       return log.split(/\r?\n/).filter(Boolean).slice(-8).join('\n').slice(-2000);
     } catch { return ''; }
   }
 
-  /** Darf automatisch installiert werden? (nicht nach 3 Fehlschlägen derselben Version) */
+  /** Darf automatisch eingespielt werden? (nicht nach 3 Fehlschlägen derselben Version) */
   autoInstallAllowed() {
     const f = this.state.failed;
     return !(f && f.blocked && f.version === this.state.version);
+  }
+
+  /** Meldung nach einem Update wurde gelesen. */
+  dismissResult() {
+    this.set({ lastResult: null });
+    return this.state;
   }
 
   async getJson(url) {
@@ -219,12 +302,14 @@ class Updater extends EventEmitter {
       fs.rmSync(partial, { force: true });
       throw e;
     }
-    const digest = hash.digest();
-    if (received !== info.size || !crypto.timingSafeEqual(digest, Buffer.from(info.sha512, 'base64'))) {
+    if (received !== info.size || !sameHash(hash.digest(), info.sha512)) {
       fs.rmSync(partial, { force: true });
       throw new Error('Prüfsumme des Updates stimmt nicht – Update verworfen.');
     }
+    fs.rmSync(target, { force: true });
     fs.renameSync(partial, target);
+    // Dem Kern übergeben: er prüft Grösse und Datei nochmals und merkt sich die SHA-256 für den Tausch.
+    await this.core.stage({ file: target, version: info.version, size: info.size });
     this.readyFile = target;
     const s = this.load();
     s.ready = { version: info.version, file: target, size: info.size, sha512: info.sha512, notes: info.notes, variant: this.variant, at: Date.now() };
@@ -232,161 +317,50 @@ class Updater extends EventEmitter {
     this.set({ status: 'ready', progress: 100 });
   }
 
-  /**
-   * Startet die Installation und gibt true zurück, wenn die App jetzt beendet
-   * werden soll. Das Update-Skript wartet, bis die App beendet ist.
-   *
-   * Warum über ein Startskript: Ein direkt gestarteter Prozess würde mit der App
-   * beendet (Node/Electron hängen ihn an ein Job-Objekt), und «detached»
-   * gestartet bekommt PowerShell keine Konsole und bricht sofort ab
-   * (nodejs/node#51018). start-update.ps1 startet apply-update.ps1 deshalb mit
-   * Start-Process als eigenständigen, unsichtbaren Prozess und meldet dessen
-   * Prozess-ID. Kommt keine ID zurück, bleibt die App offen und zeigt den Fehler.
-   * Die Angaben (Pfade mit Leerzeichen oder Umlauten) stehen in apply-update.json.
-   */
-  install({ relaunch = true } = {}) {
-    if (!this.readyFile || !this.exePath || this.platform !== 'win32' || !this.state.canInstall) return false;
-    if (!fs.existsSync(this.readyFile)) { this.readyFile = null; this.set({ status: 'idle' }); return false; }
-    fs.mkdirSync(this.workDir, { recursive: true });
-    const apply = path.join(this.workDir, 'apply-update.ps1');
-    const launch = path.join(this.workDir, 'start-update.ps1');
-    fs.writeFileSync(apply, this.variant === 'installed' ? INSTALLED_SCRIPT : PORTABLE_SCRIPT, { encoding: 'utf8' });
-    fs.writeFileSync(launch, LAUNCH_SCRIPT, { encoding: 'utf8' });
-    fs.writeFileSync(path.join(this.workDir, 'apply-update.json'), JSON.stringify({
-      waitPid: process.pid, target: this.exePath, source: this.readyFile, version: this.state.version || '', relaunch: relaunch ? '1' : '0',
-    }), { encoding: 'utf8' });
-    const s = this.load();
-    s.pending = { version: this.state.version, from: this.currentVersion, at: Date.now(), variant: this.variant };
-    this.save(s);
-    const ps = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-    let r;
-    try {
-      r = this.spawnSync(ps, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', launch],
-        { windowsHide: true, timeout: 30000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-    } catch (e) { r = { error: e }; }
-    const started = /PLANWERK-UPDATE-PID=(\d+)/.exec(String((r && r.stdout) || ''));
-    if (!started) {
-      const back = this.load();
-      delete back.pending;
-      this.save(back);
-      const why = (r && r.error && r.error.message) || String((r && r.stderr) || '').trim().split(/\r?\n/).slice(-1)[0] || 'keine Rückmeldung';
-      this.set({ status: 'ready', error: `Update konnte nicht gestartet werden (${why.slice(0, 200)}).` });
-      return false;
-    }
-    this.set({ status: 'installing', error: null });
+  /** Nur für den Windows-Test im Build-Server: das vom Kern bereitgelegte Update übernehmen. */
+  adoptStaged() {
+    const p = this.core && this.core.pending();
+    if (!p || !this.state.canInstall) return false;
+    this.readyFile = p.file;
+    this.set({ status: 'ready', version: p.version, progress: 100, error: null });
     return true;
   }
-}
 
-// Reines ASCII: Windows PowerShell 5.1 liest Skripte ohne BOM als ANSI.
-const LOG_FN = `$log = Join-Path $env:TEMP 'planwerk-update.log'
-function Log($m) { try { Add-Content -LiteralPath $log -Value ("{0:s} {1}" -f (Get-Date), $m) } catch {} }`;
-
-// Angaben aus apply-update.json (UTF-8, Pfade mit Umlauten und Leerzeichen sicher)
-const READ_PARAMS = `try {
-  $cfg = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'apply-update.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-  $WaitPid = [int]$cfg.waitPid
-  $Target = [string]$cfg.target
-  $Source = [string]$cfg.source
-  $Version = [string]$cfg.version
-  $Relaunch = [string]$cfg.relaunch
-} catch { Log "Angaben nicht lesbar: $_"; exit 1 }
-if (-not $Target -or -not $Source) { Log 'Angaben unvollstaendig'; exit 1 }`;
-
-// Startet apply-update.ps1 als eigenstaendigen, unsichtbaren Prozess und meldet die Prozess-ID.
-const LAUNCH_SCRIPT = `$ErrorActionPreference = 'Stop'
-${LOG_FN}
-try {
-  $ps = Join-Path $env:SystemRoot 'System32\\WindowsPowerShell\\v1.0\\powershell.exe'
-  $script = Join-Path $PSScriptRoot 'apply-update.ps1'
-  $p = Start-Process -FilePath $ps -WindowStyle Hidden -PassThru -ArgumentList @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', ('"' + $script + '"'))
-  Log "Update-Skript gestartet (Prozess $($p.Id))"
-  [Console]::Out.WriteLine('PLANWERK-UPDATE-PID=' + $p.Id)
-} catch {
-  Log "Update-Skript konnte nicht gestartet werden: $_"
-  [Console]::Error.WriteLine("$_")
-  exit 1
-}
-`;
-
-const PORTABLE_SCRIPT = `$ErrorActionPreference = 'Stop'
-${LOG_FN}
-${READ_PARAMS}
-try {
-  Log "Update $Version (portabel): warte auf Prozess $WaitPid"
-  try { Wait-Process -Id $WaitPid -Timeout 90 -ErrorAction SilentlyContinue } catch {}
-  $backup = "$Target.old"
-  $moved = $false
-  for ($i = 0; $i -lt 180; $i++) {
-    try {
-      if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Force }
-      Move-Item -LiteralPath $Target -Destination $backup -Force
-      $moved = $true
-      break
-    } catch { Start-Sleep -Milliseconds 500 }
-  }
-  if (-not $moved) { throw "Datei ist gesperrt: $Target" }
-  try {
-    Copy-Item -LiteralPath $Source -Destination $Target -Force
-  } catch {
-    Log "Neue Version konnte nicht abgelegt werden, stelle alte wieder her"
-    Move-Item -LiteralPath $backup -Destination $Target -Force
-    throw
-  }
-  Unblock-File -LiteralPath $Target -ErrorAction SilentlyContinue
-  Log "Update installiert: $Target"
-  Remove-Item -LiteralPath $Source -Force -ErrorAction SilentlyContinue
-  if ($Relaunch -eq '1') { Start-Process -FilePath $Target }
-  Start-Sleep -Seconds 8
-  Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue
-} catch {
-  Log "Fehler: $_"
-  if ($Relaunch -eq '1' -and (Test-Path -LiteralPath $Target)) { Start-Process -FilePath $Target }
-}
-`;
-
-const INSTALLED_SCRIPT = `$ErrorActionPreference = 'Stop'
-${LOG_FN}
-${READ_PARAMS}
-$dir = Split-Path -Parent $Target
-$backup = "$dir.update-sicherung"
-try {
-  Log "Update $Version (installiert): warte auf Prozess $WaitPid"
-  try { Wait-Process -Id $WaitPid -Timeout 90 -ErrorAction SilentlyContinue } catch {}
-  Start-Sleep -Milliseconds 800
-  if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Recurse -Force }
-  Copy-Item -LiteralPath $dir -Destination $backup -Recurse -Force
-  Log "Programmordner gesichert"
-  $p = Start-Process -FilePath $Source -ArgumentList '/S' -Wait -PassThru
-  Log "Installer beendet (Code $($p.ExitCode))"
-  $ok = $false
-  if (Test-Path -LiteralPath $Target) {
-    $v = (Get-Item -LiteralPath $Target).VersionInfo.ProductVersion
-    Log "Installierte Version: $v"
-    if ($Version -eq '' -or $v -like "$Version*") { $ok = $true }
-  }
-  if (-not $ok) { throw "Installierte Version passt nicht (erwartet $Version)" }
-  Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue
-  Remove-Item -LiteralPath $Source -Force -ErrorAction SilentlyContinue
-  Log "Update installiert: $Target"
-  if ($Relaunch -eq '1') { Start-Process -FilePath $Target }
-} catch {
-  Log "Fehler: $_"
-  if (Test-Path -LiteralPath $backup) {
-    # Dateien koennen kurz gesperrt sein (Virenscanner, Installer) - mehrmals versuchen
-    $restored = $false
-    for ($i = 0; $i -lt 30 -and -not $restored; $i++) {
-      try {
-        if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
-        Move-Item -LiteralPath $backup -Destination $dir -Force
-        $restored = $true
-      } catch { Log "Wiederherstellen, Versuch $($i + 1): $_"; Start-Sleep -Seconds 1 }
+  /**
+   * Spielt das bereitliegende Update über den Kern ein. Aufrufen beim Beenden,
+   * NACHDEM alle Daten gespeichert sind (danach die App sofort beenden).
+   * Gibt { started } zurück; scheitert schon der Start, zählt das als Versuch
+   * und Planwerk bleibt auf der bisherigen Version.
+   */
+  async install({ relaunch = false, relaunchArgs = [] } = {}) {
+    if (!this.state.canInstall || !this.core || !this.core.hasPending() || this.state.status !== 'ready') {
+      return { started: false, error: 'Kein Update bereit' };
     }
-    if ($restored) { Log "Vorherige Version wiederhergestellt" }
-    else { Log "Wiederherstellen fehlgeschlagen - Sicherung liegt in $backup" }
+    const version = this.state.version;
+    const s = this.load();
+    s.pending = { version, from: this.currentVersion, at: Date.now(), variant: this.variant };
+    this.save(s);
+    this.set({ status: 'installing', error: null });
+    let r;
+    try {
+      r = await this.core.startInstall({ relaunch, relaunchArgs });
+    } catch (e) {
+      r = { started: false, error: e.message || String(e) };
+    }
+    if (r && r.started) return { started: true, mode: r.mode };
+    const error = (r && r.error) || 'keine Rückmeldung';
+    const back = this.load();
+    delete back.pending;
+    const attempts = (back.failed && back.failed.version === version ? back.failed.attempts : 0) + 1;
+    back.failed = { version, attempts, at: Date.now(), error, log: this.readLog() };
+    this.save(back);
+    this.set({
+      status: this.core.hasPending() ? 'ready' : 'idle',
+      error: `Update konnte nicht gestartet werden (${String(error).slice(0, 200)}).`,
+      failed: { version, attempts, error, log: back.failed.log, blocked: attempts >= MAX_ATTEMPTS },
+    });
+    return { started: false, error };
   }
-  if ($Relaunch -eq '1' -and (Test-Path -LiteralPath $Target)) { Start-Process -FilePath $Target }
 }
-`;
 
-module.exports = { Updater, PORTABLE_SCRIPT, INSTALLED_SCRIPT, LAUNCH_SCRIPT, sha512File };
+module.exports = { Updater, cleanupRules, sha512File, MAX_ATTEMPTS };

@@ -9,6 +9,8 @@ files:
   - dist/renderer/**
   - build/icon.png
   - package.json
+  # Gemeinsamer Update-Kern (nur der Code – Prüfskripte und SPHERE-CORE.json gehören nicht ins Paket)
+  - vendor/sphere-core/electron/update/**
   - "!**/*.map"
 asar: true
 electronLanguages:
@@ -40,8 +42,12 @@ win:
 
 portable:
   artifactName: Planwerk-${version}-portable.${ext}
-  # Fester Entpack-Ordner → die Windows-Firewall-Freigabe bleibt über Updates erhalten.
-  unpackDirName: Planwerk
+  # Bei jedem Start ein eigener Entpack-Ordner (%TEMP%\nsXXXX.tmp\app). Pflicht für den Update-Kern:
+  # Der Update-Helfer läuft aus diesem Ordner, während die neue Version startet – bei einem festen
+  # Ordner würden sich beide in die Quere kommen (der Kern lehnt das Einspielen dann ab).
+  # Folge: Die Windows-Firewall-Freigabe für den Host-Modus gilt pro Pfad – für Host-PCs darum
+  # die installierte Version empfehlen.
+  unpackDirName: true
   splashImage: build/splash.bmp
   requestExecutionLevel: user
 

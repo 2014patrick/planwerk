@@ -1,32 +1,12 @@
-Planwerk 1.1.0
+WICHTIG für alle mit Version 1.0.x: Dort klappt das automatische Einspielen von Updates unter Windows nicht – das Update wird geladen, aber nach dem Neustart ist wieder die alte Version da. Bitte die neue Version einmal von Hand installieren: Planwerk beenden, auf https://github.com/2014patrick/planwerk-releases die Datei «Planwerk-1.2.0-portable.exe» herunterladen, die bisherige Planwerk-.exe damit ersetzen und starten. Deine Daten bleiben erhalten.
+Wer Version 1.1.0 hat, bekommt dieses Update automatisch.
 
-Team
-- Notizen zu zweit in Echtzeit bearbeiten – mit Cursor und Namen der anderen.
-- Ist der Host aus, bleiben freigegebene Projekte und Notizen lesbar (Stand der letzten Verbindung).
-- Anhänge an Karten: PDFs, Pläne, Fotos (bis 100 MB pro Datei), auch im Team. Das erste Bild wird zum Titelbild.
-- «Rückgängig» nach dem Löschen. Gelöschte Aufgaben liegen 30 Tage im Papierkorb des Projekts.
-
-Notizen und Bilder
-- Grosse Fotos werden beim Einfügen automatisch verkleinert, Standortdaten dabei entfernt.
-- Bilder liegen als eigene verschlüsselte Dateien statt in der Notiz – Speichern geht viel schneller.
-
-Neu
-- Vorlagen: Elektro-Installation, Elektro-Abnahme, Elektro-Service sowie Checklisten für Mess- und Prüfprotokoll, SiNa, Abnahme und Baustart. Eigene Vorlagen aus einem Projekt speichern.
-- Archiv: archivierte Projekte ansehen und zurückholen.
-- E-Mail (.eml) ins Fenster ziehen → neue Aufgabe mit der Mail als Anhang.
-- Einstellungen → Verknüpfungen: Fälligkeiten in Zenit, Zeit buchen in Orbit, Aufgaben aus Mail (sobald die jeweilige App es unterstützt).
-- Einstellungen → Allgemein: mit Windows starten, auf Wunsch nur im Infobereich.
-- Zusätzlich zur portablen .exe gibt es einen Installer (Startmenü, Desktop, ohne Administratorrechte).
-
-Sicherheit und Daten
-- Wiederherstellungsschlüssel: Damit kommst du auch nach einem neu aufgesetzten Windows wieder an deine Daten. Einmal einrichten und ausdrucken.
-- Daten liegen in mehreren verschlüsselten Dateien statt in einer – schneller und sicherer beim Synchronisieren.
-- Beschädigte Dateien werden erkannt und aus der Sicherung wiederhergestellt.
+Planwerk 1.2.0
 
 Updates
-- Ein fehlgeschlagenes Update wird erkannt und beim nächsten Start erneut versucht (höchstens dreimal), mit Hinweis in den Einstellungen.
-- Ein bereits heruntergeladenes Update wird nicht nochmals geladen.
-
-Behoben
-- «jeden Montag» in der Schnell-Erfassung legt eine wöchentliche Wiederholung an.
-- «3.50 CHF» im Titel wird nicht mehr als Uhrzeit gelesen.
+- Updates werden ohne PowerShell eingespielt: Die installierte Version startet den geprüften Installer direkt, die portable .exe tauscht Planwerk mit einem eigenen kleinen Helfer aus. Klappt etwas nicht, bleibt die bisherige Version erhalten.
+- Nach einem Update meldet Planwerk einmal, ob es geklappt hat – und falls nicht, mit dem Grund und dem Weg zur Download-Seite.
+- Downloads und Updates kommen neu von github.com/2014patrick/planwerk-releases.
+- Beim Herunterfahren von Windows wird kein Update mehr eingespielt – das geschieht dann beim nächsten Start.
+- Läuft Planwerk beim Windows-Start im Infobereich, startet es nach einem Update auch wieder dort.
+- Ein fehlgeschlagenes Update wird höchstens dreimal erneut versucht, ohne neuen Download, mit Hinweis in den Einstellungen.

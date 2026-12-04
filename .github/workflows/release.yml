@@ -1,22 +1,32 @@
 name: Release
 
 # Neue Version veröffentlichen:
-#   Version in package.json erhöhen (z. B. 1.1.1), release-notes.md anpassen,
-#   auf main pushen. Danach läuft alles von selbst:
+#   Version in package.json und package-lock.json erhöhen (z. B. 1.2.1), release-notes.md
+#   anpassen, auf main pushen. Danach läuft alles von selbst:
 #
-#   1. «Version prüfen» (Linux, Sekunden): Gibt es Release vX.Y.Z schon? Dann Ende.
-#      Prüft gleich auch, ob das Secret UPDATE_SIGNING_KEY zur App passt.
-#   2. «Windows» (ohne Signaturschlüssel): Tests, portable .exe und Installer bauen,
-#      echte Prüfungen unter Windows (test/windows/ci.js). Legt die beiden .exe als
-#      unsichtbaren Release-Entwurf «build-<Lauf>» ab – kein Artefakt.
-#   3. «Signieren» (Linux, ohne npm-Pakete): holt die .exe aus dem Entwurf, vergleicht
-#      die SHA-256 mit dem Windows-Job, signiert latest.json, prüft es mit dem Prüfcode
-#      von Planwerk 1.0.x und 1.1+ und erstellt das Release vX.Y.Z (Tag automatisch).
-#   4. «Aufräumen»: löscht den Entwurf «build-<Lauf>» – auch nach einem Fehler.
-#   Alle Planwerk-Installationen finden das Update danach selbst und prüfen die Signatur.
+#   1. «Version prüfen» (Linux, Sekunden): Gibt es vX.Y.Z schon (in planwerk-releases oder
+#      hier)? Dann Ende. Prüft gleich auch die Secrets UPDATE_SIGNING_KEY und RELEASES_TOKEN.
+#   2. «Windows» (ohne Signaturschlüssel und ohne Token): Tests, portable .exe und Installer
+#      bauen, echte Prüfungen unter Windows (test/windows/ci.js) und Update aus der gebauten
+#      App heraus, installiert und portabel (vendor/sphere-core/ci/windows-update-test.ps1).
+#      Legt die beiden .exe als unsichtbaren Release-Entwurf «build-<Lauf>» ab – kein Artefakt.
+#   3. «Signieren» (Linux, ohne npm-Pakete): holt die .exe aus dem Entwurf, vergleicht die
+#      SHA-256 mit dem Windows-Job, signiert latest.json, prüft es mit dem Prüfcode von
+#      Planwerk 1.0.x, 1.1.0 und der neuen Version und veröffentlicht vX.Y.Z im öffentlichen
+#      Repo 2014patrick/planwerk-releases (Downloads und Updates ab 1.2.0). Übergang: solange
+#      dieses Repo öffentlich ist, zusätzlich hier – Planwerk 1.0.x und 1.1.0 lesen Updates
+#      noch von hier.
+#   4. «Aufräumen»: löscht den Entwurf «build-<Lauf>», auch nach einem Fehler.
+#   Fehlt vX.Y.Z danach nur hier, übernimmt «Übergang» die geprüften Dateien aus
+#   planwerk-releases ohne neuen Build: einfach «Run workflow» mit «Veröffentlichen».
 #
-# Windows-Test ohne Veröffentlichung: Actions → Release → «Run workflow»,
-# Häkchen «Veröffentlichen» entfernen.
+# Windows-Test ohne Veröffentlichung: Actions → Release → «Run workflow» (Häkchen
+# «Veröffentlichen» leer lassen – das ist der Standard).
+#
+# Secrets (Settings → Secrets and variables → Actions):
+#   UPDATE_SIGNING_KEY  privater Ed25519-Schlüssel (PEM) für latest.json
+#   RELEASES_TOKEN      fine-grained Token – Repository access: nur 2014patrick/planwerk-releases,
+#                       Permissions: Contents «Read and write» (Metadata «Read» kommt automatisch)
 on:
   push:
     branches: [main]
@@ -28,10 +38,14 @@ on:
       veroeffentlichen:
         description: 'Neue Version veröffentlichen (aus = nur Windows-Test und -Build)'
         type: boolean
-        default: true
+        default: false
 
 permissions:
   contents: read
+
+env:
+  # Downloads und Updates ab Planwerk 1.2.0 (öffentlich)
+  NEU_REPO: 2014patrick/planwerk-releases
 
 # Ein laufendes Release wird nie abgebrochen (sonst bliebe ein halbes Release
 # zurück) – weitere Läufe warten stattdessen.
@@ -48,6 +62,8 @@ jobs:
       version: ${{ steps.v.outputs.version }}
       bauen: ${{ steps.v.outputs.bauen }}
       veroeffentlichen: ${{ steps.v.outputs.veroeffentlichen }}
+      uebergang: ${{ steps.v.outputs.uebergang }}
+      spiegeln: ${{ steps.v.outputs.spiegeln }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,6 +71,7 @@ jobs:
       - id: v
         env:
           GH_TOKEN: ${{ github.token }}
+          NEU_TOKEN: ${{ secrets.RELEASES_TOKEN || github.token }}
           MANUELL: ${{ github.event_name == 'workflow_dispatch' }}
           WUNSCH: ${{ inputs.veroeffentlichen }}
         run: |
@@ -62,30 +79,65 @@ jobs:
           V=$(node -p "require('./package.json').version")
           if ! echo "$V" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then echo "::error::Ungültige Version in package.json: $V"; exit 1; fi
           echo "version=$V" >> "$GITHUB_OUTPUT"
-          # Nur 200 (gibt es) und 404 (neu) gelten – Ratenlimit, Serverfehler oder
-          # Netzausfall brechen ab, statt «gibt es noch nicht» zu raten.
-          CODE=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $GH_TOKEN" \
-            -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/v$V") || CODE=000
-          case "$CODE" in
-            200) VORHANDEN=true ;;
-            404) VORHANDEN=false ;;
-            *) echo "::error::GitHub antwortet mit $CODE – Abbruch."; exit 1 ;;
-          esac
+          # Gibt es vX.Y.Z in einem Repo? Nur 200 (ja) und 404/409 (nein; 409 = Repo noch leer)
+          # gelten – Ratenlimit, Serverfehler oder Netzausfall brechen ab, statt zu raten.
+          release_da() {
+            local code
+            code=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $2" \
+              -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$1/releases/tags/v$V") || code=000
+            echo "v$V in $1: HTTP $code" >&2
+            case "$code" in
+              200) echo ja ;;
+              404|409) echo nein ;;
+              *) echo "::error::GitHub antwortet für $1 mit $code – Abbruch." >&2; return 1 ;;
+            esac
+          }
+          IM_NEUEN=$(release_da "$NEU_REPO" "$NEU_TOKEN")
+          IM_ALTEN=$(release_da "$GITHUB_REPOSITORY" "$GH_TOKEN")
+          # Übergang: zusätzlich hier veröffentlichen, solange dieses Repo öffentlich ist
+          # (Planwerk 1.0.x und 1.1.0 lesen Updates von hier). Privat sieht das keine App mehr.
+          PRIVAT=$(gh api "repos/$GITHUB_REPOSITORY" --jq '.private')
+          if [ "$PRIVAT" = "false" ]; then UEBERGANG=true; else UEBERGANG=false; fi
+          echo "Übergang (auch hier veröffentlichen): $UEBERGANG"
+          BAUEN=false; VEROEFF=false; SPIEGELN=false
           if [ "$MANUELL" = "true" ] && [ "$WUNSCH" != "true" ]; then
-            echo "Manueller Windows-Test ohne Veröffentlichung."
-            echo "bauen=true" >> "$GITHUB_OUTPUT"; echo "veroeffentlichen=false" >> "$GITHUB_OUTPUT"
-          elif [ "$VORHANDEN" = "true" ]; then
-            echo "Release v$V existiert bereits – kein Windows-Lauf nötig."
-            echo "bauen=false" >> "$GITHUB_OUTPUT"; echo "veroeffentlichen=false" >> "$GITHUB_OUTPUT"
+            echo "Manueller Windows-Test ohne Veröffentlichung."; BAUEN=true
+          elif [ "$IM_NEUEN" = "ja" ]; then
+            if [ "$IM_ALTEN" = "nein" ] && [ "$UEBERGANG" = "true" ]; then
+              echo "v$V ist in $NEU_REPO veröffentlicht, fehlt aber hier – wird ohne neuen Build übernommen."; SPIEGELN=true
+            else
+              echo "v$V ist bereits veröffentlicht – nichts zu tun."
+            fi
+          elif [ "$IM_ALTEN" = "ja" ]; then
+            echo "v$V gibt es nur hier (Version vor dem Umzug nach $NEU_REPO) – nichts zu tun."
           else
-            echo "Neue Version v$V – wird gebaut und veröffentlicht."
-            echo "bauen=true" >> "$GITHUB_OUTPUT"; echo "veroeffentlichen=true" >> "$GITHUB_OUTPUT"
+            echo "Neue Version v$V – wird gebaut, geprüft und veröffentlicht."; BAUEN=true; VEROEFF=true
           fi
+          { echo "bauen=$BAUEN"; echo "veroeffentlichen=$VEROEFF"; echo "spiegeln=$SPIEGELN"; echo "uebergang=$UEBERGANG"; } >> "$GITHUB_OUTPUT"
       - name: Signaturschlüssel prüfen (vor dem Windows-Build)
         if: steps.v.outputs.veroeffentlichen == 'true'
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: node scripts/check-signing-key.js
+      - name: Zugang zu planwerk-releases prüfen (vor dem Windows-Build)
+        if: steps.v.outputs.veroeffentlichen == 'true'
+        env:
+          TOKEN: ${{ secrets.RELEASES_TOKEN }}
+        run: |
+          set -euo pipefail
+          [ -n "$TOKEN" ] || { echo "::error::Secret RELEASES_TOKEN fehlt (fine-grained Token, nur $NEU_REPO, Contents: Read and write)."; exit 1; }
+          api() { curl -sS -o "$2" -w '%{http_code}' -H "Authorization: Bearer $TOKEN" -H 'Accept: application/vnd.github+json' "https://api.github.com/$1" || echo 000; }
+          CODE=$(api "repos/$NEU_REPO" repo.json)
+          [ "$CODE" = "200" ] || { echo "::error::RELEASES_TOKEN hat keinen Zugriff auf $NEU_REPO (HTTP $CODE)."; exit 1; }
+          if [ "$(jq -r '.private' repo.json)" != "false" ]; then echo "::error::$NEU_REPO ist nicht öffentlich – die Apps könnten keine Updates laden."; exit 1; fi
+          if [ "$(jq -r '.permissions.push == false' repo.json)" = "true" ]; then echo "::error::RELEASES_TOKEN darf in $NEU_REPO nicht schreiben (Contents: Read and write nötig)."; exit 1; fi
+          CODE=$(api "repos/$NEU_REPO/commits?per_page=1" /dev/null)
+          case "$CODE" in
+            200) ;;
+            409) echo "::error::$NEU_REPO ist noch leer – zuerst die Download-Seite (release-repo/README.md) als README.md dort ablegen."; exit 1 ;;
+            *) echo "::error::$NEU_REPO nicht lesbar (HTTP $CODE)."; exit 1 ;;
+          esac
+          echo "✔ RELEASES_TOKEN: Zugriff auf $NEU_REPO, Repo öffentlich und nicht leer."
 
   windows:
     name: Windows – Tests, Build, Prüfungen
@@ -118,11 +170,26 @@ jobs:
       - name: Tests
         run: npm test
 
+      - name: Kopie des Update-Kerns unverändert
+        run: node vendor/sphere-core/scripts/sync.mjs --check .
+
       - name: Portable .exe und Installer bauen
         run: npm run dist
 
-      - name: Prüfungen unter Windows (Internet-Markierung, Update-Skripte, Installer, Rückfall, Deinstallation)
+      - name: Prüfungen unter Windows (Internet-Markierung, Selbsttests, gesperrte Dateien, Installer, Deinstallation)
         run: node test/windows/ci.js
+
+      # Der ganze Update-Weg aus der gebauten App heraus (Update-Kern, ohne PowerShell):
+      # App legt die Datei als Update bereit → beendet sich → Setup bzw. Helfer spielt ein → Neustart.
+      - name: Update aus der App heraus – installiert (inkl. stiller Deinstallation)
+        shell: pwsh
+        timeout-minutes: 10
+        run: ./vendor/sphere-core/ci/windows-update-test.ps1 -Mode installer -App "release/Planwerk-Setup-$env:V.exe" -AppId planwerk -ExeName Planwerk.exe -Version $env:V -Uninstall
+
+      - name: Update aus der App heraus – portabel
+        shell: pwsh
+        timeout-minutes: 8
+        run: ./vendor/sphere-core/ci/windows-update-test.ps1 -Mode portable -App "release/Planwerk-$env:V-portable.exe" -AppId planwerk -ExeName Planwerk.exe
 
       - name: Prüfsummen
         id: hash
@@ -155,7 +222,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      contents: write # Entwurf lesen, Release erstellen
+      contents: write # Entwurf lesen, Release hier erstellen (Übergang)
     env:
       V: ${{ needs.pruefen.outputs.version }}
       GH_TOKEN: ${{ github.token }}
@@ -194,33 +261,78 @@ jobs:
           REQUIRE_SETUP: '1'
         run: node scripts/sign-release.js
 
-      - name: Prüfen wie die Apps (Planwerk 1.0.x und 1.1+)
+      - name: Prüfen wie die Apps (Planwerk 1.0.x, 1.1.0 und neue Version)
         run: node scripts/verify-release.js
 
-      - name: Release erstellen
+      - name: In planwerk-releases veröffentlichen (Downloads und Updates ab 1.2.0)
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release create "v$V" "release/Planwerk-$V-portable.exe" "release/Planwerk-Setup-$V.exe" release/latest.json \
+            --repo "$NEU_REPO" --title "Planwerk $V" --notes-file release-notes.md --latest
+
+      - name: Veröffentlichtes Release prüfen (planwerk-releases)
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+        run: node scripts/check-published.js "$NEU_REPO"
+
+      - name: Übergang – auch hier veröffentlichen (Planwerk 1.0.x und 1.1.0 lesen von hier)
+        if: needs.pruefen.outputs.uebergang == 'true'
         run: |
           set -euo pipefail
           gh release create "v$V" "release/Planwerk-$V-portable.exe" "release/Planwerk-Setup-$V.exe" release/latest.json \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Planwerk $V" --notes-file release-notes.md --latest
 
-      - name: Veröffentlichtes Release prüfen
+      - name: Veröffentlichtes Release prüfen (hier)
+        if: needs.pruefen.outputs.uebergang == 'true'
+        run: node scripts/check-published.js "$GITHUB_REPOSITORY"
+
+  uebergang:
+    name: Übergang – Release aus planwerk-releases hierher übernehmen
+    needs: pruefen
+    if: needs.pruefen.outputs.spiegeln == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # Release hier erstellen
+    env:
+      V: ${{ needs.pruefen.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Dateien aus planwerk-releases holen
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN || github.token }}
         run: |
           set -euo pipefail
-          for _ in 1 2 3 4 5; do
-            gh api "repos/$GITHUB_REPOSITORY/releases/latest" > latest-release.json
-            TAG=$(jq -r .tag_name latest-release.json)
-            [ "$TAG" = "v$V" ] && break
-            sleep 3
-          done
-          [ "$TAG" = "v$V" ] || { echo "::error::Neuestes Release ist $TAG statt v$V"; exit 1; }
+          mkdir -p release
+          gh api "repos/$NEU_REPO/releases/tags/v$V" > neu.json
+          jq -r '.body // ""' neu.json > release-notes-neu.md
           for f in "Planwerk-$V-portable.exe" "Planwerk-Setup-$V.exe" latest.json; do
-            SIZE=$(jq -r --arg f "$f" '.assets[] | select(.name == $f) | .size' latest-release.json)
-            [ "$SIZE" = "$(stat -c %s "release/$f")" ] || { echo "::error::$f fehlt oder hat die falsche Grösse"; exit 1; }
-            D=$(jq -r --arg f "$f" '.assets[] | select(.name == $f) | .digest // ""' latest-release.json)
+            ID=$(jq -r --arg f "$f" '.assets[] | select(.name == $f) | .id' neu.json)
+            [ -n "$ID" ] || { echo "::error::$f fehlt in $NEU_REPO v$V"; exit 1; }
+            gh api -H 'Accept: application/octet-stream' "repos/$NEU_REPO/releases/assets/$ID" > "release/$f"
+            D=$(jq -r --arg f "$f" '.assets[] | select(.name == $f) | .digest // ""' neu.json)
             L=$(sha256sum "release/$f" | cut -d' ' -f1)
-            if [ -n "$D" ] && [ "$D" != "sha256:$L" ]; then echo "::error::$f weicht ab"; exit 1; fi
-            echo "✔ $f"
+            if [ -n "$D" ] && [ "$D" != "sha256:$L" ]; then echo "::error::$f weicht von $NEU_REPO ab"; exit 1; fi
+            echo "✔ $f – $(stat -c %s "release/$f") Bytes"
           done
+
+      - name: Prüfen wie die Apps (Planwerk 1.0.x, 1.1.0 und neue Version)
+        run: node scripts/verify-release.js
+
+      - name: Hier veröffentlichen
+        run: |
+          set -euo pipefail
+          gh release create "v$V" "release/Planwerk-$V-portable.exe" "release/Planwerk-Setup-$V.exe" release/latest.json \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Planwerk $V" --notes-file release-notes-neu.md --latest
+
+      - name: Veröffentlichtes Release prüfen
+        run: node scripts/check-published.js "$GITHUB_REPOSITORY"
 
   aufraeumen:
     name: Entwurf löschen

@@ -607,6 +607,14 @@ a { color: var(--gold); }
 .update-pill.warn { background: rgba(232, 165, 48, 0.16); color: var(--gold-2); border-color: rgba(232, 165, 48, 0.45); }
 .offline-banner.warn { background: rgba(232, 165, 48, 0.12); border-bottom-color: rgba(232, 165, 48, 0.35); color: var(--gold-2); }
 [data-theme='light'] .offline-banner.warn { color: #8a5a0b; }
+/* Meldung nach einem Update (einmal) */
+.update-banner { display: flex; align-items: center; gap: 10px; padding: 8px 24px; font-size: 13px; border-bottom: 1px solid transparent; }
+.update-banner .grow { flex: 1; min-width: 0; }
+.update-banner .btn { flex-shrink: 0; }
+.update-banner.ok { background: rgba(48, 164, 108, 0.12); border-bottom-color: rgba(48, 164, 108, 0.35); color: #8fdcb4; }
+[data-theme='light'] .update-banner.ok { color: #1d6b45; }
+.update-banner.warn { background: rgba(232, 165, 48, 0.12); border-bottom-color: rgba(232, 165, 48, 0.35); color: var(--gold-2); }
+[data-theme='light'] .update-banner.warn { color: #8a5a0b; }
 .archived-banner { position: relative; z-index: 2; display: flex; align-items: center; gap: 10px; padding: 8px 24px; background: var(--gold-soft); border-bottom: 1px solid rgba(232, 165, 48, 0.3); font-size: 13px; color: var(--text-2); }
 .toast-action { pointer-events: auto; margin-left: 6px; background: transparent; border: 1px solid rgba(245, 194, 90, 0.55); color: var(--gold-2); border-radius: 7px; padding: 3px 10px; font-weight: 600; cursor: pointer; white-space: nowrap; }
 .toast-action:hover { background: rgba(232, 165, 48, 0.16); }
