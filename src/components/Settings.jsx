@@ -403,7 +403,9 @@ function SecurityTab() {
         <ul className="sec-list">
           <li><ShieldCheck size={15} />Daten verschlüsselt mit AES-256-GCM – pro Projekt und Notiz eine eigene Datei, Bilder und Anhänge ebenfalls einzeln verschlüsselt.</li>
           <li><ShieldCheck size={15} />Tägliche Sicherung des ganzen Stands (14 Tage){backups ? ` – zurzeit ${backups.length}` : ''}. Mit dem Wiederherstellungsschlüssel auf jedem PC lesbar.</li>
-          <li><ShieldCheck size={15} />{info.keyProtected ? 'Schlüssel durch Windows (DPAPI) an dein Benutzerkonto gebunden.' : 'Achtung: Kein System-Schlüsselspeicher verfügbar – Schlüssel liegt ungeschützt im Datenordner.'}</li>
+          {info.keyProtected
+            ? <li><ShieldCheck size={15} />Schlüssel durch Windows (DPAPI) an dein Benutzerkonto gebunden.</li>
+            : <li className="warn"><AlertTriangle size={15} />Achtung: Kein System-Schlüsselspeicher verfügbar – Schlüssel liegt ungeschützt im Datenordner.</li>}
           <li><ShieldCheck size={15} />Abgeschottete Oberfläche (Sandbox, strikte Content-Security-Policy, kein Internetzugriff).</li>
           <li><ShieldCheck size={15} />Team-Verbindungen nur mit TLS 1.3, gepinntem Zertifikat, Einmal-Einladung und Bestätigung am Host.</li>
           <li><ShieldCheck size={15} />Updates werden nur installiert, wenn ihre Ed25519-Signatur und Prüfsumme stimmen.</li>
@@ -593,7 +595,7 @@ function IntegrationsTab() {
   const copy = async (kind) => { try { await api.integrations.copyCode(kind); toast('Verknüpfungscode kopiert – in der anderen App einfügen', 'success'); } catch (e) { toast(e.message, 'error'); } };
   const linkInfo = (x, app) => (
     <div className="hint" style={{ marginTop: 6 }}>
-      {x.lastWrite ? `Zuletzt aktualisiert ${relTime(x.lastWrite.at)} · ${x.lastWrite.count} Einträge` : 'Noch nicht geschrieben'}
+      {x.lastWrite ? `Zuletzt aktualisiert ${relTime(x.lastWrite.at)} · ${x.lastWrite.count} ${x.lastWrite.count === 1 ? 'Eintrag' : 'Einträge'}` : 'Noch nicht geschrieben'}
       {' · '}{x.reply ? <span style={{ color: 'var(--success)' }}>{app} hat zuletzt {relTime(Date.parse(x.reply.at) || Date.now())} gelesen</span> : `${app} hat noch nicht gelesen`}
     </div>
   );
@@ -625,7 +627,7 @@ function IntegrationsTab() {
             <div className="row">
               <button className="btn" onClick={() => copy('zenit')}><Copy size={15} />Verknüpfungscode kopieren</button>
               <button className="btn ghost sm" onClick={() => run(() => api.integrations.renew('zenit'))}>Neuer Code</button>
-              <span className="hint">In Zenit: Einstellungen → Verknüpfung mit Planwerk → Code einfügen.</span>
+              <span className="hint">In Zenit: Einstellungen → Konten → «Verknüpfung mit Planwerk» → Code einfügen.</span>
             </div>
             {linkInfo(st.zenit, 'Zenit')}
           </>
