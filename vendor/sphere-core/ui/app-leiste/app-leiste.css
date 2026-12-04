@@ -1,0 +1,432 @@
+/* App-Leiste der Sphere-Apps – Stil im Sphere-Look (dunkel/hell, Stahlblau), ohne Framework.
+   Anpassen pro App über Variablen am Element .sal bzw. <sphere-app-leiste>, z. B. Planwerk:
+     .sal { --sal-akzent: var(--gold); --sal-akzent-tinte: var(--gold-ink); }
+   Apps mit der Design-Grundlage (design/tokens.css): thema «design» – dann gelten deren --sph-Farben.
+   Alle Klassen beginnen mit «sal-»; die Leiste setzt ihre Werte selbst, damit Stile der App nicht hineinwirken. */
+
+.sal {
+  --sal-schrift: 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --sal-schrift-titel: 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif;
+  --sal-radius: 8px;
+  --sal-radius-feld: 14px;
+  --sal-knopf: 32px;
+  --sal-feld-breite: 352px;
+
+  --sal-flaeche: #12181d;
+  --sal-flaeche-2: #171e24;
+  --sal-flaeche-3: #1e262e;
+  --sal-rand: #222b34;
+  --sal-rand-2: #2c3742;
+  --sal-text: #eef3f8;
+  --sal-text-2: #aebac6;
+  --sal-text-3: #74818e;
+  --sal-akzent: #9cb5ce;
+  --sal-akzent-flaeche: var(--sal-akzent);
+  --sal-akzent-weich: rgba(156, 181, 206, 0.14);
+  --sal-akzent-tinte: #0b0f12;
+  --sal-fehler: #e5767a;
+  --sal-schatten: 0 18px 50px rgba(0, 0, 0, 0.5), 0 2px 6px rgba(0, 0, 0, 0.35);
+
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  font-family: var(--sal-schrift);
+  color-scheme: dark;
+}
+
+.sal[data-thema='hell'] {
+  --sal-flaeche: #ffffff;
+  --sal-flaeche-2: #f4f6f9;
+  --sal-flaeche-3: #e9eef3;
+  --sal-rand: #e1e6ec;
+  --sal-rand-2: #d3dae2;
+  --sal-text: #141a20;
+  --sal-text-2: #4a5663;
+  --sal-text-3: #7c8894;
+  --sal-akzent: #4f6f92;
+  --sal-akzent-weich: rgba(79, 111, 146, 0.12);
+  --sal-akzent-tinte: #ffffff;
+  --sal-fehler: #c8484e;
+  --sal-schatten: 0 18px 50px rgba(20, 30, 45, 0.16), 0 2px 6px rgba(20, 30, 45, 0.08);
+  color-scheme: light;
+}
+
+/* Thema «design»: folgt der Design-Grundlage des Kerns (design/tokens.css, --sph-*) – also data-theme und data-app
+   der App (Zenit, Mail, Planwerk-Gold …, hell/dunkel). Ohne tokens.css bleiben die dunklen Standardwerte. */
+.sal[data-thema='design'] {
+  --sal-schrift: var(--sph-font, 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif);
+  --sal-schrift-titel: var(--sph-font-display, 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif);
+  --sal-flaeche: var(--sph-surface, #12181d);
+  --sal-flaeche-2: var(--sph-surface-2, #171e24);
+  --sal-flaeche-3: var(--sph-surface-3, #1e262e);
+  --sal-rand: var(--sph-border, #222b34);
+  --sal-rand-2: var(--sph-border-2, #2c3742);
+  --sal-text: var(--sph-text, #eef3f8);
+  --sal-text-2: var(--sph-text-2, #aebac6);
+  --sal-text-3: var(--sph-text-3, #818d99);
+  --sal-akzent: var(--sph-accent-text, var(--sph-accent, #9cb5ce));
+  --sal-akzent-flaeche: var(--sph-accent, #9cb5ce);
+  --sal-akzent-weich: var(--sph-accent-soft, rgba(156, 181, 206, 0.14));
+  --sal-akzent-tinte: var(--sph-accent-ink, #0b0f12);
+  --sal-fehler: var(--sph-danger, #e5767a);
+  --sal-schatten: var(--sph-shadow, 0 18px 50px rgba(0, 0, 0, 0.5), 0 2px 6px rgba(0, 0, 0, 0.35));
+  color-scheme: inherit;
+}
+
+@media (prefers-color-scheme: light) {
+  .sal[data-thema='auto'] {
+    --sal-flaeche: #ffffff;
+    --sal-flaeche-2: #f4f6f9;
+    --sal-flaeche-3: #e9eef3;
+    --sal-rand: #e1e6ec;
+    --sal-rand-2: #d3dae2;
+    --sal-text: #141a20;
+    --sal-text-2: #4a5663;
+    --sal-text-3: #7c8894;
+    --sal-akzent: #4f6f92;
+    --sal-akzent-weich: rgba(79, 111, 146, 0.12);
+    --sal-akzent-tinte: #ffffff;
+    --sal-fehler: #c8484e;
+    --sal-schatten: 0 18px 50px rgba(20, 30, 45, 0.16), 0 2px 6px rgba(20, 30, 45, 0.08);
+    color-scheme: light;
+  }
+}
+
+/* ------------------------------------------------------------------------------------------- Knopf */
+.sal .sal-knopf {
+  all: unset;
+  box-sizing: border-box;
+  display: inline-grid;
+  place-items: center;
+  width: var(--sal-knopf);
+  height: var(--sal-knopf);
+  border-radius: var(--sal-radius);
+  color: var(--sal-text-2);
+  cursor: pointer;
+  transition: background-color 0.15s, color 0.15s;
+}
+.sal .sal-knopf:hover {
+  background: var(--sal-flaeche-3);
+  color: var(--sal-text);
+}
+.sal.sal-offen .sal-knopf {
+  background: var(--sal-akzent-weich);
+  color: var(--sal-akzent);
+}
+.sal .sal-knopf:focus-visible {
+  outline: 2px solid var(--sal-akzent);
+  outline-offset: 2px;
+}
+.sal .sal-waffel {
+  width: 16px;
+  height: 16px;
+  fill: currentColor;
+}
+
+/* -------------------------------------------------------------------------------------------- Feld */
+.sal .sal-feld {
+  box-sizing: border-box;
+  position: fixed;
+  inset: auto;
+  left: var(--sal-links, 8px);
+  top: var(--sal-oben, 48px);
+  margin: 0;
+  width: var(--sal-feld-breite);
+  max-width: calc(100vw - 16px);
+  max-height: var(--sal-max-hoehe, calc(100vh - 16px));
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 14px 12px 10px;
+  border: 1px solid var(--sal-rand);
+  border-radius: var(--sal-radius-feld);
+  background: var(--sal-flaeche);
+  color: var(--sal-text);
+  box-shadow: var(--sal-schatten);
+  font-family: var(--sal-schrift);
+  font-size: 13px;
+  line-height: 1.35;
+  text-align: left;
+  z-index: 2147483000;
+  scrollbar-width: thin;
+  scrollbar-color: var(--sal-rand-2) transparent;
+}
+.sal .sal-feld[hidden] {
+  display: none;
+}
+.sal .sal-feld:popover-open,
+.sal.sal-offen .sal-feld:not([popover]) {
+  animation: sal-auf 0.14s cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+.sal .sal-feld:focus {
+  outline: none;
+}
+@keyframes sal-auf {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.sal .sal-kopf {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 6px 6px;
+}
+.sal .sal-titel {
+  font-family: var(--sal-schrift-titel);
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  color: var(--sal-text);
+}
+.sal .sal-kbd {
+  font-family: var(--sal-schrift);
+  font-size: 10.5px;
+  line-height: 1;
+  padding: 3px 5px;
+  border: 1px solid var(--sal-rand-2);
+  border-bottom-width: 2px;
+  border-radius: 5px;
+  color: var(--sal-text-3);
+  background: transparent;
+  white-space: nowrap;
+}
+
+.sal .sal-inhalt {
+  min-height: 64px;
+}
+
+.sal .sal-gruppe {
+  margin: 8px 6px 6px;
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--sal-text-3);
+}
+
+.sal .sal-raster {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.sal .sal-leer {
+  margin: 18px 6px 14px;
+  color: var(--sal-text-3);
+  font-size: 12.5px;
+}
+
+/* ------------------------------------------------------------------------------------------ Kachel */
+.sal .sal-app {
+  all: unset;
+  box-sizing: border-box;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  padding: 12px 6px 10px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  color: var(--sal-text);
+  cursor: pointer;
+  text-align: center;
+  transition: background-color 0.12s, border-color 0.12s;
+}
+.sal .sal-app:hover {
+  background: var(--sal-flaeche-2);
+  border-color: var(--sal-rand);
+}
+.sal .sal-app:focus-visible {
+  outline: none;
+  background: var(--sal-flaeche-2);
+  border-color: var(--sal-akzent);
+  box-shadow: 0 0 0 3px var(--sal-akzent-weich);
+}
+.sal .sal-app:active {
+  transform: translateY(1px);
+}
+.sal .sal-app[data-zustand='aktuell'] {
+  background: var(--sal-akzent-weich);
+  border-color: color-mix(in srgb, var(--sal-akzent) 35%, transparent);
+}
+
+.sal .sal-symbol {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  margin-bottom: 3px;
+}
+.sal .sal-symbol img {
+  display: block;
+  width: 40px;
+  height: 40px;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+.sal .sal-ersatz {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: linear-gradient(145deg, var(--sal-flaeche-3), var(--sal-flaeche-2));
+  border: 1px solid var(--sal-rand-2);
+  color: var(--sal-app-farbe, var(--sal-akzent));
+  font-family: var(--sal-schrift-titel);
+  font-size: 19px;
+  font-weight: 700;
+}
+
+.sal .sal-name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--sal-text);
+}
+.sal .sal-unter {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--sal-text-3);
+}
+.sal .sal-app[data-zustand='aktuell'] .sal-unter {
+  color: var(--sal-akzent);
+}
+
+.sal .sal-taste {
+  position: absolute;
+  top: 6px;
+  left: 7px;
+  min-width: 9px;
+  padding: 1px 4px;
+  border: 1px solid var(--sal-rand-2);
+  border-radius: 4px;
+  font-size: 9.5px;
+  line-height: 1.2;
+  color: var(--sal-text-3);
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.sal .sal-app:hover .sal-taste,
+.sal .sal-app:focus-visible .sal-taste,
+.sal .sal-feld:focus-within .sal-taste {
+  opacity: 0.9;
+}
+.sal .sal-punkt {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--sal-akzent-flaeche);
+}
+
+/* nicht installiert: grau, mit «Installieren» */
+.sal .sal-app[data-zustand='fehlt'] .sal-symbol img,
+.sal .sal-app[data-zustand='fehlt'] .sal-ersatz {
+  filter: grayscale(1);
+  opacity: 0.42;
+}
+.sal .sal-app[data-zustand='fehlt'] .sal-name {
+  color: var(--sal-text-2);
+}
+.sal .sal-installieren {
+  margin-top: 1px;
+  padding: 1px 8px;
+  border: 1px solid color-mix(in srgb, var(--sal-akzent) 45%, transparent);
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--sal-akzent);
+  white-space: nowrap;
+}
+.sal .sal-app[data-zustand='fehlt']:hover .sal-installieren,
+.sal .sal-app[data-zustand='fehlt']:focus-visible .sal-installieren {
+  background: var(--sal-akzent-flaeche);
+  border-color: var(--sal-akzent-flaeche);
+  color: var(--sal-akzent-tinte);
+}
+
+/* wird gestartet */
+.sal .sal-app[aria-busy='true'] {
+  cursor: progress;
+}
+.sal .sal-app[aria-busy='true'] .sal-symbol {
+  animation: sal-puls 0.9s ease-in-out infinite alternate;
+}
+@keyframes sal-puls {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0.45;
+  }
+}
+
+/* ------------------------------------------------------------------------------------ Meldung, Fuss */
+.sal .sal-meldung {
+  padding: 8px 6px 0;
+  font-size: 12px;
+  color: var(--sal-text-2);
+}
+.sal .sal-meldung:empty {
+  display: none;
+}
+.sal .sal-meldung[data-fehler] {
+  color: var(--sal-fehler);
+}
+.sal .sal-fuss {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 10px;
+  padding: 9px 6px 2px;
+  border-top: 1px solid var(--sal-rand);
+  font-size: 11px;
+  color: var(--sal-text-3);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sal .sal-feld:popover-open,
+  .sal.sal-offen .sal-feld:not([popover]),
+  .sal .sal-app[aria-busy='true'] .sal-symbol {
+    animation: none;
+  }
+  .sal .sal-knopf,
+  .sal .sal-app,
+  .sal .sal-taste {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .sal .sal-feld {
+    border: 1px solid CanvasText;
+  }
+  .sal .sal-app:focus-visible {
+    outline: 2px solid Highlight;
+  }
+  .sal .sal-app[data-zustand='aktuell'] {
+    border-color: Highlight;
+  }
+  .sal .sal-app[data-zustand='fehlt'] .sal-symbol img {
+    opacity: 0.6;
+  }
+}

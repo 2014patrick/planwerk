@@ -88,7 +88,7 @@ export interface UpdateCoreConfig {
   currentVersion: string;
   /** Aus detectMode(); null/fehlend = keine automatischen Updates. */
   mode?: UpdateModeLabel | null;
-  /** installer: installierte EXE · portable: PORTABLE_EXECUTABLE_FILE · ordner: Programmordner. */
+  /** Aus detectMode(): installer: installierte EXE · portable: äussere EXE (PORTABLE_EXECUTABLE_FILE der eigenen Hülle) · ordner: Programmordner. */
   target?: string | null;
   /** Ordner-Version: Name der Programmdatei (Standard: Name der laufenden EXE). */
   exeName?: string;
@@ -147,13 +147,22 @@ export interface UpdateCore {
 export declare function createUpdateCore(config: UpdateCoreConfig): UpdateCore;
 
 export interface DetectedMode {
+  /** null = keine automatischen Updates (Entwicklung, entpackter Ordner, portable Hülle ohne eigenen Entpack-Ordner). */
   mode: UpdateMode | null;
+  /** kind 'portable' mit mode null: portable Hülle mit festem Entpack-Ordner (unpackDirName fehlt) – keine Updates. */
   kind: 'portable' | 'installed' | 'ordner' | 'unpacked' | 'dev';
+  /** portable: die äussere EXE (PORTABLE_EXECUTABLE_FILE) · installer: die installierte EXE · ordner: Programmordner. */
   target: string | null;
   exeName: string | null;
   dir: string | null;
+  /** PORTABLE_EXECUTABLE_FILE war gesetzt, stammt aber nicht von der eigenen Hülle (geerbt) und wurde nicht benutzt. */
+  inherited?: boolean;
 }
 
+/**
+ * «portabel» nur, wenn die App aus dem Entpack-Ordner ihrer eigenen portablen Hülle läuft (…\nsXXXX.tmp\app\,
+ * unpackDirName: true). Ein geerbtes PORTABLE_EXECUTABLE_FILE (eine portable App hat diese App gestartet) zählt nie.
+ */
 export declare function detectMode(options: {
   isPackaged: boolean;
   execPath?: string;
@@ -163,6 +172,8 @@ export declare function detectMode(options: {
   /** Bietet die App eine Ordner-Version (ZIP) an? */
   ordner?: boolean;
   exists?: (file: string) => boolean;
+  /** Standard: os.tmpdir() (dazu TEMP und TMP aus env) – erkennt den festen Entpack-Ordner %TEMP%\<Name>. */
+  tempDir?: string;
 }): DetectedMode;
 
 export declare function normalizeMode(mode: unknown): UpdateMode | null;

@@ -1,0 +1,10 @@
+{
+  "name": "sphere-core-vault",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Gemeinsamer Tresor der Electron-Apps von Sphere Interactive (Verschlüsselung, Datenschlüssel, Wiederherstellung, Formate der Apps)",
+  "type": "commonjs",
+  "main": "index.cjs",
+  "types": "index.d.ts",
+  "license": "UNLICENSED"
+}

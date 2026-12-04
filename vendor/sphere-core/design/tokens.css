@@ -1,0 +1,275 @@
+/* Sphere-Apps – Design-Grundlage (CSS-Variablen). ERZEUGT aus design/tokens.cjs – nicht von Hand ändern:
+   node design/build.mjs
+   Benutzung: <html data-theme="dark|light" data-app="zenit|mail|planwerk">. Ohne data-theme gilt die
+   Einstellung von Windows. data-theme und data-app am selben Element (normal <html>) oder data-app weiter
+   aussen; verschachtelte Bereiche mit eigenem data-theme sind möglich. */
+
+:root {
+  --sph-font: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --sph-font-display: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --sph-font-mono: "Cascadia Mono", Consolas, ui-monospace, monospace;
+  --sph-text-2xs: 11px;
+  --sph-text-xs: 12px;
+  --sph-text-sm: 12.5px;
+  --sph-text-md: 13.5px;
+  --sph-text-lg: 15px;
+  --sph-text-xl: 17px;
+  --sph-text-2xl: 22px;
+  --sph-text-3xl: 26px;
+  --sph-leading: 1.45;
+  --sph-leading-tight: 1.25;
+  --sph-weight-normal: 400;
+  --sph-weight-medium: 500;
+  --sph-weight-semibold: 600;
+  --sph-weight-bold: 700;
+  --sph-tracking-caps: .1em;
+  --sph-tracking-wordmark: .34em;
+  --sph-space-1: 2px;
+  --sph-space-2: 4px;
+  --sph-space-3: 6px;
+  --sph-space-4: 8px;
+  --sph-space-5: 10px;
+  --sph-space-6: 12px;
+  --sph-space-7: 14px;
+  --sph-space-8: 16px;
+  --sph-space-9: 18px;
+  --sph-space-10: 20px;
+  --sph-space-12: 24px;
+  --sph-space-16: 32px;
+  --sph-space-20: 40px;
+  --sph-radius-xs: 5px;
+  --sph-radius-sm: 7px;
+  --sph-radius-md: 8px;
+  --sph-radius-lg: 10px;
+  --sph-radius-xl: 14px;
+  --sph-radius-pill: 999px;
+  --sph-control-sm: 28px;
+  --sph-control-md: 32px;
+  --sph-control-lg: 40px;
+  --sph-input-h: 34px;
+  --sph-topbar-h: 48px;
+  --sph-sidebar-w: 268px;
+  --sph-ease: cubic-bezier(.2, .7, .2, 1);
+  --sph-duration-fast: 120ms;
+  --sph-duration: 160ms;
+  --sph-duration-slow: 220ms;
+  --sph-z-popover: 40;
+  --sph-z-overlay: 50;
+  --sph-z-toast: 60;
+}
+
+/* Hell (Standard) */
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+  --sph-bg: #F4F6F9;
+  --sph-bg-2: #EEF1F5;
+  --sph-surface: #FFFFFF;
+  --sph-surface-2: #F7F9FB;
+  --sph-surface-3: #EDF1F5;
+  --sph-border: #E1E6EC;
+  --sph-border-2: #D3DAE2;
+  --sph-text: #141A20;
+  --sph-text-2: #4A5663;
+  --sph-text-3: #646F7B;
+  --sph-hover: rgba(20, 40, 60, .055);
+  --sph-danger: #C43C43;
+  --sph-danger-soft: rgba(196, 60, 67, .09);
+  --sph-warn: #8D6720;
+  --sph-warn-soft: rgba(178, 130, 41, .13);
+  --sph-ok: #297C55;
+  --sph-ok-soft: rgba(41, 124, 85, .10);
+  --sph-overlay: rgba(20, 26, 32, .38);
+  --sph-shadow: 0 18px 50px rgba(20, 30, 45, .16), 0 2px 6px rgba(20, 30, 45, .08);
+  --sph-shadow-sm: 0 1px 2px rgba(20, 30, 45, .08), 0 4px 12px rgba(20, 30, 45, .06);
+  --sph-accent: #4F6F92;
+  --sph-accent-hover: #3B5878;
+  --sph-accent-ink: #FFFFFF;
+  --sph-accent-text: #4F6F92;
+  --sph-accent-soft: rgba(79, 111, 146, .12);
+  --sph-info: #4F6F92;
+  --sph-info-soft: rgba(79, 111, 146, .12);
+}
+
+/* Dunkel */
+[data-theme="dark"] {
+  color-scheme: dark;
+  --sph-bg: #0B0F12;
+  --sph-bg-2: #0E1317;
+  --sph-surface: #12181D;
+  --sph-surface-2: #171E24;
+  --sph-surface-3: #1E262E;
+  --sph-border: #222B34;
+  --sph-border-2: #2C3742;
+  --sph-text: #EEF3F8;
+  --sph-text-2: #AEBAC6;
+  --sph-text-3: #818D99;
+  --sph-hover: rgba(190, 210, 230, .055);
+  --sph-danger: #E5767A;
+  --sph-danger-soft: rgba(229, 118, 122, .15);
+  --sph-warn: #E2B35C;
+  --sph-warn-soft: rgba(226, 179, 92, .14);
+  --sph-ok: #6FC39A;
+  --sph-ok-soft: rgba(111, 195, 154, .14);
+  --sph-overlay: rgba(4, 7, 10, .55);
+  --sph-shadow: 0 18px 50px rgba(0, 0, 0, .5), 0 2px 6px rgba(0, 0, 0, .35);
+  --sph-shadow-sm: 0 1px 2px rgba(0, 0, 0, .35), 0 4px 12px rgba(0, 0, 0, .25);
+  --sph-accent: #9CB5CE;
+  --sph-accent-hover: #C4D6E8;
+  --sph-accent-ink: #0B0F12;
+  --sph-accent-text: #9CB5CE;
+  --sph-accent-soft: rgba(156, 181, 206, .14);
+  --sph-info: #9CB5CE;
+  --sph-info-soft: rgba(156, 181, 206, .14);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --sph-bg: #0B0F12;
+    --sph-bg-2: #0E1317;
+    --sph-surface: #12181D;
+    --sph-surface-2: #171E24;
+    --sph-surface-3: #1E262E;
+    --sph-border: #222B34;
+    --sph-border-2: #2C3742;
+    --sph-text: #EEF3F8;
+    --sph-text-2: #AEBAC6;
+    --sph-text-3: #818D99;
+    --sph-hover: rgba(190, 210, 230, .055);
+    --sph-danger: #E5767A;
+    --sph-danger-soft: rgba(229, 118, 122, .15);
+    --sph-warn: #E2B35C;
+    --sph-warn-soft: rgba(226, 179, 92, .14);
+    --sph-ok: #6FC39A;
+    --sph-ok-soft: rgba(111, 195, 154, .14);
+    --sph-overlay: rgba(4, 7, 10, .55);
+    --sph-shadow: 0 18px 50px rgba(0, 0, 0, .5), 0 2px 6px rgba(0, 0, 0, .35);
+    --sph-shadow-sm: 0 1px 2px rgba(0, 0, 0, .35), 0 4px 12px rgba(0, 0, 0, .25);
+    --sph-accent: #9CB5CE;
+    --sph-accent-hover: #C4D6E8;
+    --sph-accent-ink: #0B0F12;
+    --sph-accent-text: #9CB5CE;
+    --sph-accent-soft: rgba(156, 181, 206, .14);
+    --sph-info: #9CB5CE;
+    --sph-info-soft: rgba(156, 181, 206, .14);
+  }
+}
+
+/* zenit: Standard-Aussehen (keine Abweichungen) */
+
+/* mail */
+[data-app="mail"],
+[data-app="mail"] [data-theme="light"] {
+  --sph-accent: #2B67A3;
+  --sph-accent-hover: #23578C;
+  --sph-accent-text: #2B67A3;
+  --sph-accent-soft: rgba(43, 103, 163, .10);
+  --sph-info: #2B67A3;
+  --sph-info-soft: rgba(43, 103, 163, .10);
+}
+[data-app="mail"][data-theme="dark"],
+[data-app="mail"] [data-theme="dark"] {
+  --sph-accent: #8FB6DD;
+  --sph-accent-hover: #A9C8E6;
+  --sph-accent-text: #8FB6DD;
+  --sph-accent-soft: rgba(143, 182, 221, .12);
+  --sph-info: #8FB6DD;
+  --sph-info-soft: rgba(143, 182, 221, .12);
+}
+@media (prefers-color-scheme: dark) {
+  [data-app="mail"]:not([data-theme="light"]) {
+    --sph-accent: #8FB6DD;
+    --sph-accent-hover: #A9C8E6;
+    --sph-accent-text: #8FB6DD;
+    --sph-accent-soft: rgba(143, 182, 221, .12);
+    --sph-info: #8FB6DD;
+    --sph-info-soft: rgba(143, 182, 221, .12);
+  }
+}
+
+/* planwerk */
+[data-app="planwerk"] {
+  --sph-font: "Inter Variable", "Segoe UI", system-ui, sans-serif;
+  --sph-font-display: "Inter Variable", "Segoe UI", system-ui, sans-serif;
+  --sph-text-md: 14px;
+}
+[data-app="planwerk"],
+[data-app="planwerk"] [data-theme="light"] {
+  --sph-bg: #F6F3EE;
+  --sph-bg-2: #EFEAE2;
+  --sph-surface-2: #F7F4EF;
+  --sph-surface-3: #EEE8DF;
+  --sph-border: #E4DDD2;
+  --sph-border-2: #D6CDC0;
+  --sph-text: #221D18;
+  --sph-text-2: #3D362F;
+  --sph-text-3: #655C53;
+  --sph-hover: rgba(60, 40, 10, .05);
+  --sph-danger: #AC343A;
+  --sph-warn: #9C430D;
+  --sph-warn-soft: rgba(168, 72, 14, .10);
+  --sph-ok: #236B4A;
+  --sph-overlay: rgba(40, 30, 20, .35);
+  --sph-accent: #C9861A;
+  --sph-accent-hover: #B87816;
+  --sph-accent-ink: #1A1206;
+  --sph-accent-text: #845711;
+  --sph-accent-soft: rgba(201, 134, 26, .12);
+  --sph-info: #5E554C;
+  --sph-info-soft: rgba(94, 85, 76, .10);
+  --sph-surface: #FFFFFF;
+}
+[data-app="planwerk"][data-theme="dark"],
+[data-app="planwerk"] [data-theme="dark"] {
+  --sph-bg: #0D0B0A;
+  --sph-bg-2: #110F0E;
+  --sph-surface-2: #231F1C;
+  --sph-surface-3: #2C2723;
+  --sph-border: #2A2522;
+  --sph-border-2: #383230;
+  --sph-text: #F0EBE3;
+  --sph-text-2: #CFC6B9;
+  --sph-text-3: #ACA49A;
+  --sph-hover: rgba(255, 240, 220, .055);
+  --sph-danger: #F58488;
+  --sph-warn: #EF8B55;
+  --sph-warn-soft: rgba(236, 123, 60, .14);
+  --sph-ok: #6FC39A;
+  --sph-overlay: rgba(5, 4, 3, .62);
+  --sph-accent: #E8A530;
+  --sph-accent-hover: #F5C25A;
+  --sph-accent-ink: #1A1206;
+  --sph-accent-text: #F5C25A;
+  --sph-accent-soft: rgba(232, 165, 48, .14);
+  --sph-info: #BDB3A6;
+  --sph-info-soft: rgba(207, 198, 185, .10);
+  --sph-surface: #1B1816;
+}
+@media (prefers-color-scheme: dark) {
+  [data-app="planwerk"]:not([data-theme="light"]) {
+    --sph-bg: #0D0B0A;
+    --sph-bg-2: #110F0E;
+    --sph-surface-2: #231F1C;
+    --sph-surface-3: #2C2723;
+    --sph-border: #2A2522;
+    --sph-border-2: #383230;
+    --sph-text: #F0EBE3;
+    --sph-text-2: #CFC6B9;
+    --sph-text-3: #ACA49A;
+    --sph-hover: rgba(255, 240, 220, .055);
+    --sph-danger: #F58488;
+    --sph-warn: #EF8B55;
+    --sph-warn-soft: rgba(236, 123, 60, .14);
+    --sph-ok: #6FC39A;
+    --sph-overlay: rgba(5, 4, 3, .62);
+    --sph-accent: #E8A530;
+    --sph-accent-hover: #F5C25A;
+    --sph-accent-ink: #1A1206;
+    --sph-accent-text: #F5C25A;
+    --sph-accent-soft: rgba(232, 165, 48, .14);
+    --sph-info: #BDB3A6;
+    --sph-info-soft: rgba(207, 198, 185, .10);
+    --sph-surface: #1B1816;
+  }
+}
