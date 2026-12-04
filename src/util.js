@@ -20,6 +20,10 @@ export const PRIORITY = {
   4: { label: 'Priorität 4', short: 'P4', color: 'var(--muted)' },
 };
 
+// Taste in der geöffneten App-Leiste (Sphere-Apps, Alt+A)? Die gehört der Leiste – Planwerk reagiert dann nicht
+// (sonst öffnet z. B. «q» beim Durchblättern der Apps die Schnell-Erfassung, Esc schlösse den Dialog darunter).
+export const inAppLeiste = (e) => !!(e && e.target && typeof e.target.closest === 'function' && e.target.closest('.sal-feld'));
+
 // Schrift auf einer Farbfläche (Avatar, Label): Weiss oder fast Schwarz – je nachdem, was besser lesbar ist
 const INK_DARK = '#120d07';
 function luminance(hex) {

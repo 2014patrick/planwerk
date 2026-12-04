@@ -9,7 +9,7 @@ import { useApp } from '../store.jsx';
 import { Avatar, DuePopover, PriorityPopover, LabelPopover, MemberPopover, Popover, Swatches, usePop, MenuItem } from './ui.jsx';
 import {
   COLORS, PRIORITY, REPEAT_LABELS, formatDue, relTime, dateTime, memberMap, sortedProjects, inboxOf, dueClass, cls,
-  formatBytes, formatMinutes, IMAGE_TYPES, blobUrl, inkOn,
+  formatBytes, formatMinutes, IMAGE_TYPES, blobUrl, inkOn, inAppLeiste,
 } from '../util.js';
 import { uploadFile } from '../files.js';
 
@@ -29,7 +29,7 @@ export default function TaskModal() {
   }, [openTask, view, found, setOpenTask]);
   useEffect(() => {
     if (!openTask) return undefined;
-    const onKey = (e) => { if (e.key === 'Escape' && !document.querySelector('.popover')) { e.stopPropagation(); setOpenTask(null); } };
+    const onKey = (e) => { if (e.key === 'Escape' && !inAppLeiste(e) && !document.querySelector('.popover')) { e.stopPropagation(); setOpenTask(null); } };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
   }, [openTask, setOpenTask]);

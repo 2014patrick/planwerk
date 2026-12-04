@@ -2,11 +2,11 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, X, AlertTriangle, CheckCircle2, CircleX, Info, Flag, Calendar, Tag, Plus, Repeat, Sun, Sunrise, CalendarDays, Ban } from 'lucide-react';
 import { useApp } from '../store.jsx';
-import { COLORS, COLOR_NAMES, PRIORITY, REPEAT_LABELS, initials, inkOn, todayStr, addDays, parseDate, toDateStr, formatDue, cls } from '../util.js';
+import { COLORS, COLOR_NAMES, PRIORITY, REPEAT_LABELS, initials, inkOn, inAppLeiste, todayStr, addDays, parseDate, toDateStr, formatDue, cls } from '../util.js';
 
 export function Modal({ title, onClose, children, footer, className = '', wide = false, hideHead = false, closable = true }) {
   useEffect(() => {
-    const onKey = (e) => { if (e.key === 'Escape' && closable) { e.stopPropagation(); onClose(); } };
+    const onKey = (e) => { if (e.key === 'Escape' && closable && !inAppLeiste(e)) { e.stopPropagation(); onClose(); } };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
   }, [onClose, closable]);
@@ -45,7 +45,7 @@ export function Popover({ anchor, onClose, children, width, align = 'left' }) {
     const onDown = (e) => {
       if (ref.current && !ref.current.contains(e.target) && !(anchor && anchor.contains(e.target))) onClose();
     };
-    const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } };
+    const onKey = (e) => { if (e.key === 'Escape' && !inAppLeiste(e)) { e.stopPropagation(); onClose(); } };
     document.addEventListener('mousedown', onDown, true);
     window.addEventListener('keydown', onKey, true);
     return () => {

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { WifiOff, Eye, RefreshCw, AlertTriangle, X, CheckCircle2, ExternalLink } from 'lucide-react';
 import { useApp } from './store.jsx';
+import { inAppLeiste } from './util.js';
 import Sidebar from './components/Sidebar.jsx';
 import ProjectView from './components/ProjectView.jsx';
 import { TodayView, UpcomingView, LabelsView, ArchiveView } from './components/Views.jsx';
@@ -21,6 +22,7 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (e) => {
+      if (inAppLeiste(e)) return;
       const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || e.target.isContentEditable;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setPalette(true); return; }
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'n' && !readOnly && view) {

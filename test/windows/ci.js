@@ -243,6 +243,10 @@ async function step(name, fn) {
     const out = path.join(dir, 'ergebnis.json');
     const env = { ...process.env, PLANWERK_VERBUND_TEST_OUT: out };
     const read = () => { try { return JSON.parse(fs.readFileSync(out, 'utf8')); } catch { return null; } };
+    // Sicherheitshalber: keine Planwerk von früheren Schritten mehr offen (sonst zählt sie unten als «übrig»)
+    spawnSync(path.join(SYS32, 'taskkill.exe'), ['/F', '/IM', 'Planwerk.exe', '/T'], { windowsHide: true });
+    await sleep(2000);
+    assert.deepStrictEqual(planwerkProzesse(), [], 'Planwerk lief schon vor dem Test');
     const p = spawn(installedExe, [], { env: { ...env, PLANWERK_VERBUND_TEST_STARTEN: 'zenit' }, stdio: 'ignore', windowsHide: true });
     let exited = null;
     p.once('exit', (code) => { exited = code; });
