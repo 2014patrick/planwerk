@@ -8,5 +8,5 @@ Updates
 - Nach einem Update meldet Planwerk einmal, ob es geklappt hat – und falls nicht, mit dem Grund und dem Weg zur Download-Seite.
 - Downloads und Updates kommen neu von github.com/2014patrick/planwerk-releases.
 - Beim Herunterfahren von Windows wird kein Update mehr eingespielt – das geschieht dann beim nächsten Start.
-- Läuft Planwerk beim Windows-Start im Infobereich, startet es nach einem Update auch wieder dort.
-- Ein fehlgeschlagenes Update wird höchstens dreimal erneut versucht, ohne neuen Download, mit Hinweis in den Einstellungen.
+- Wird ein Update beim Windows-Start eingespielt, startet Planwerk danach wieder wie beim Windows-Start (auf Wunsch nur im Infobereich).
+- Klappt das Einspielen nicht, versucht Planwerk es beim nächsten Beenden erneut – insgesamt höchstens dreimal, ohne neuen Download, mit Hinweis in den Einstellungen.
