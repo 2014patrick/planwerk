@@ -1,5 +1,13 @@
-WICHTIG für alle mit Version 1.0.x: Dort klappt das automatische Einspielen von Updates unter Windows nicht – das Update wird geladen, aber nach dem Neustart ist wieder die alte Version da. Bitte die neue Version einmal von Hand installieren: Planwerk beenden, auf https://github.com/2014patrick/planwerk-releases die Datei «Planwerk-1.3.0-portable.exe» herunterladen, die bisherige Planwerk-.exe damit ersetzen und starten. Deine Daten bleiben erhalten.
-Wer Version 1.1.0 oder 1.2.0 hat, bekommt dieses Update automatisch.
+WICHTIG für alle mit Version 1.0.x: Dort klappt das automatische Einspielen von Updates unter Windows nicht – das Update wird geladen, aber nach dem Neustart ist wieder die alte Version da. Bitte die neue Version einmal von Hand installieren: Planwerk beenden, auf https://github.com/2014patrick/planwerk-releases die Datei «Planwerk-1.3.1-portable.exe» herunterladen, die bisherige Planwerk-.exe damit ersetzen und starten. Deine Daten bleiben erhalten.
+Wer Version 1.1.0, 1.2.0 oder 1.3.0 hat, bekommt dieses Update automatisch.
+
+Planwerk 1.3.1
+
+Wechsel im gleichen Fenster
+- Wechselst du über den Knopf oben links (oder Alt+1 bis Alt+9) zu einer anderen Sphere-App, erscheint sie genau an Platz und in der Grösse von Planwerk, und Planwerk verschwindet – kein zweites Fenster mehr dahinter. Planwerk läuft unsichtbar weiter, zurück geht es über die Leiste (Alt+3).
+- Mit Umschalt+Klick öffnet sich die App wie bisher in einem eigenen Fenster, z. B. für einen zweiten Bildschirm.
+- Schliesst du das vordere Fenster, schliesst sich Planwerk mit – als Host mit verbundenen Teammitgliedern oder im Hintergrund-Modus läuft es weiter wie bisher.
+- Das wirkt mit allen Sphere-Apps, die es ebenfalls können (Zenit ab 1.6.1, Folio ab 0.2.2; Mail folgt).
 
 Planwerk 1.3.0
 

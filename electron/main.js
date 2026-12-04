@@ -16,7 +16,7 @@
  */
 const {
   app, BrowserWindow, ipcMain, session, shell, protocol, dialog, safeStorage,
-  Notification, Menu, Tray, nativeImage, powerMonitor, clipboard,
+  Notification, Menu, Tray, nativeImage, powerMonitor, clipboard, screen,
 } = require('electron');
 const config = require('./config');
 const upd = require('../vendor/sphere-core/electron/update/index.cjs');
@@ -420,6 +420,7 @@ function remoteOf(wsId) {
 }
 
 // ------------------------------------------------------------------ Fenster --
+let startUebergabe = true; // Übergabe aus der eigenen Befehlszeile nur beim ersten Fenster
 function createWindow({ show = true } = {}) {
   const b = (localState && localState.ui.bounds) || {};
   const theme = localState ? localState.ui.theme : 'dark';
@@ -450,10 +451,13 @@ function createWindow({ show = true } = {}) {
       safeDialogs: true,
     },
   });
+  // Wechsel im gleichen Fenster: Lage der aufrufenden App vor dem ersten Zeigen übernehmen (nur beim ersten Fenster)
+  const uebergabe = show && startUebergabe && verbund ? verbund.fensterUebernehmen(process.argv, { zeigen: false }) : false;
+  startUebergabe = false;
   win.loadURL('app://planwerk/index.html');
   win.once('ready-to-show', () => {
     if (!show) { ensureTray(); return; }
-    if (b.maximized) win.maximize();
+    if (b.maximized && !uebergabe) win.maximize();
     win.show();
   });
   const saveBounds = () => {
@@ -1380,6 +1384,12 @@ function setupVerbund() {
         : vb.electronBestaetigung({ dialog, fenster: () => (win && !win.isDestroyed() && win.isVisible() ? win : null) }),
       oeffneExtern: (url) => shell.openExternal(url),
       log: (m, x) => console.warn(m, x || ''), // nie Link-Inhalte
+      // Wechsel im gleichen Fenster: Planwerk übernimmt Platz und Grösse der aufrufenden App bzw. versteckt sich beim
+      // Wechsel über die Leiste (Umschalt+Klick: eigenes Fenster). Vorderes Fenster zu → wie «X» (als Host bzw. im
+      // Hintergrund-Modus läuft Planwerk dann weiter wie bisher).
+      fenster: () => win,
+      fensterwechsel: !VERBUND_TEST,
+      bildschirm: { getAllDisplays: () => screen.getAllDisplays() },
     });
     verbund.ipcEinrichten(ipcMain, { erlaubt: isTrusted });
   } catch (e) {
@@ -1594,7 +1604,8 @@ app.on('second-instance', (_e, argv) => {
     if (startupArgv.length < 10) startupArgv.push(Array.isArray(argv) ? argv.slice(0, 50) : []);
     return;
   }
-  if (!VERBUND_TEST) showWindow();
+  // Wechsel über die App-Leiste einer anderen Sphere-App: Lage übernehmen und zeigen (Kern), sonst nach vorne holen
+  if (!VERBUND_TEST && !(verbund && win && !win.isDestroyed() && verbund.fensterUebernehmen(argv))) showWindow();
   handleArgv(argv);
 });
 

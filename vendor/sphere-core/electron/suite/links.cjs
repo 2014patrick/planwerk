@@ -308,6 +308,15 @@ const SCHEMA = deepFreeze({
       felder: { datei: F.datei(['.pdf'], true), seite: F.zahl(1, 99999) },
     },
   },
+  raster: {
+    oeffnen: {
+      beschreibung: 'Tabelle öffnen',
+      harmlos: false,
+      altKompatibel: false,
+      // blatt: Blattname (wie in Excel höchstens 31 Zeichen), zelle: z. B. «B12» (Raster prüft die Form)
+      felder: { datei: F.datei(['.xlsx', '.xlsm', '.csv'], true), blatt: F.text(31), zelle: F.text(12) },
+    },
+  },
 });
 
 /** Aktionen einer App laut Schema (z. B. ['termin', 'oeffnen']). */

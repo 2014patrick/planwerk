@@ -51,9 +51,11 @@ const ROH = [
     anzeigename: ['Folio'], herausgeber: SPHERE, download: RELEASES('folio-releases'), dateien: ['.pdf'],
   },
   {
-    id: 'tabellen', name: 'Tabellen', beschreibung: 'Tabellen', gruppe: 'office', leiste: 'nie', taste: 5,
-    farbe: '#6FC39A', schema: null, technik: 'electron', exe: 'Tabellen.exe', exeMuster: muster('Tabellen'),
-    ordner: ['tabellen'], anzeigename: ['Tabellen'], herausgeber: SPHERE, download: null, geplant: true,
+    // Tabellen (wie Excel), in Arbeit seit 04.12.2026. Bis zur ersten Veröffentlichung nur, wenn installiert
+    // (keine Download-Seite); danach wie Folio: leiste 'immer', download RELEASES('raster-releases').
+    id: 'raster', name: 'Raster', beschreibung: 'Tabellen', gruppe: 'office', leiste: 'installiert', taste: 5,
+    farbe: '#2FA46F', schema: 'raster', technik: 'electron', exe: 'Raster.exe', exeMuster: muster('Raster'),
+    ordner: ['raster'], anzeigename: ['Raster'], herausgeber: SPHERE, download: null, dateien: ['.xlsx', '.xlsm', '.csv'],
   },
   {
     id: 'text', name: 'Text', beschreibung: 'Texte', gruppe: 'office', leiste: 'nie', taste: 6, farbe: '#8FB6DD',

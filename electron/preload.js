@@ -108,6 +108,7 @@ contextBridge.exposeInMainWorld('planwerk', {
 // Rückfragen («an diesem Ort starten?») zeigt der Hauptprozess.
 contextBridge.exposeInMainWorld('sphereVerbund', {
   liste: () => ipcRenderer.invoke('sphere-verbund:liste'),
-  starten: (id) => ipcRenderer.invoke('sphere-verbund:starten', String(id)),
+  // eigenesFenster: Umschalt+Klick in der Leiste – nicht im gleichen Fenster wechseln
+  starten: (id, o) => ipcRenderer.invoke('sphere-verbund:starten', String(id), { eigenesFenster: !!(o && o.eigenesFenster === true) }),
   installieren: (id) => ipcRenderer.invoke('sphere-verbund:installieren', String(id)),
 });

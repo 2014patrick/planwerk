@@ -27,7 +27,7 @@ import {
   feldLage,
 } from './logik.js';
 
-export const APP_LEISTE_VERSION = '1.0.2';
+export const APP_LEISTE_VERSION = '1.1.0';
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const THEMEN = ['dunkel', 'hell', 'auto', 'design'];
 
@@ -132,7 +132,8 @@ export class AppLeiste {
 
     this.inhalt.addEventListener('click', (e) => {
       const k = e.target && e.target.closest ? e.target.closest('.sal-app') : null;
-      if (k && this.inhalt.contains(k)) this.aktivieren(k.dataset.id);
+      // Umschalt+Klick (auch Umschalt+Enter): eigenes Fenster statt Wechsel im gleichen Fenster
+      if (k && this.inhalt.contains(k)) this.aktivieren(k.dataset.id, { eigenesFenster: !!e.shiftKey });
     });
     // Rückfall, falls die Leiste in einem geschlossenen Shadow-DOM steckt (dann sieht window das Ziel nicht):
     // Navigation hier, Taste nicht weiter nach aussen.
@@ -246,8 +247,8 @@ export class AppLeiste {
     return this.laedt;
   }
 
-  /** Klick auf eine Kachel (oder Alt+Ziffer). */
-  async aktivieren(id) {
+  /** Klick auf eine Kachel (oder Alt+Ziffer). eigenesFenster: Umschalt+Klick – nicht im gleichen Fenster wechseln. */
+  async aktivieren(id, { eigenesFenster = false } = {}) {
     const e = (this.eintraege || []).find((x) => x.id === id);
     const aktion = kachelAktion(e);
     if (aktion === 'schliessen') return this.schliessen();
@@ -262,7 +263,7 @@ export class AppLeiste {
         else this._melden((r && r.meldung) || 'Die Download-Seite konnte nicht geöffnet werden.', true);
       } else {
         this._melden(`${e.name} wird geöffnet …`);
-        const r = await this._quelle.starten(id);
+        const r = eigenesFenster ? await this._quelle.starten(id, { eigenesFenster: true }) : await this._quelle.starten(id);
         if (r && r.ok) {
           this._melden('');
           this.schliessen();
@@ -532,7 +533,10 @@ export class AppLeiste {
       'aria-label': kachelBeschriftung(e),
       'aria-keyshortcuts': e.taste ? `Alt+${e.taste}` : null,
       'aria-current': e.zustand === 'aktuell' ? 'true' : null,
-      title: e.version && e.zustand !== 'fehlt' ? `${e.name} ${e.version}` : null,
+      title:
+        e.zustand === 'fehlt'
+          ? null
+          : `${e.name}${e.version ? ` ${e.version}` : ''}${e.zustand === 'aktuell' ? '' : ' – Umschalt+Klick: eigenes Fenster'}`,
       tabindex: '-1',
     });
     k.style.setProperty('--sal-app-farbe', e.farbe);

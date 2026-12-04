@@ -16,7 +16,7 @@ export interface KatalogEintrag {
   /** Ziffer für Alt+1 … Alt+9 oder null */
   readonly taste: number | null;
   readonly farbe: string;
-  /** Link-Schema (zenit, planwerk, folio) oder null */
+  /** Link-Schema (zenit, planwerk, folio, raster) oder null */
   readonly schema: string | null;
   readonly technik: 'electron' | 'go' | 'rust' | 'dotnet';
   /** Programmname am Standard-Ort, z. B. «Zenit.exe» */
@@ -248,6 +248,21 @@ export declare function windowsPfadPruefen(p: string, o?: { endungen?: readonly 
 export declare function lokalerPfadPruefen(p: string, o?: { plattform?: string; endungen?: readonly string[] | null; ordner?: boolean; maxLaenge?: number }): PfadErgebnis;
 export declare function appsOrdner(o?: { env?: Record<string, string | undefined>; plattform?: string; home?: string }): string;
 export declare function verknuepfungsOrdner(o?: { env?: Record<string, string | undefined>; plattform?: string; home?: string }): string;
+export declare function fensterOrdner(o?: { env?: Record<string, string | undefined>; plattform?: string; home?: string }): string;
+
+// ------------------------------------------------------------------------------------- Wechsel im gleichen Fenster
+export declare const FENSTER_VERSION: 1;
+export type FensterZustand = 'normal' | 'maximiert' | 'vollbild';
+export interface Uebergabe {
+  readonly nonce: string;
+  readonly von: string;
+  readonly bounds: Readonly<Rechteck>;
+  readonly zustand: FensterZustand;
+}
+export declare function uebergabeBauen(o: { nonce: string; von: string; bounds: Rechteck; zustand?: FensterZustand }): string;
+export declare function uebergabePruefen(s: string): Uebergabe | null;
+export declare function uebergabeAusArgv(argv: readonly string[]): Uebergabe | null;
+export declare function lageSichtbar(bounds: Rechteck, displays: { workArea?: Rechteck; bounds?: Rechteck }[]): boolean;
 export declare function installationsWurzeln(o?: { env?: Record<string, string | undefined>; plattform?: string; home?: string }): string[];
 export declare function standardOrte(eintrag: KatalogEintrag, o?: { env?: Record<string, string | undefined>; plattform?: string; home?: string }): string[];
 export declare function istStandardOrt(exe: string, eintrag: KatalogEintrag, o?: { env?: Record<string, string | undefined>; plattform?: string; home?: string }): boolean;
@@ -267,7 +282,16 @@ export interface LeistenEintrag {
   readonly installierbar: boolean;
 }
 export type Ergebnis =
-  | { readonly ok: true; readonly pid?: number; readonly aktuell?: boolean; readonly doppelt?: boolean; readonly url?: string; readonly ueber?: 'sphere-office' }
+  | {
+      readonly ok: true;
+      readonly pid?: number;
+      readonly aktuell?: boolean;
+      readonly doppelt?: boolean;
+      readonly url?: string;
+      readonly ueber?: 'sphere-office';
+      /** Wechsel im gleichen Fenster begonnen (das eigene Fenster versteckt sich nach der Quittung der Ziel-App). */
+      readonly gleichesFenster?: boolean;
+    }
   | {
       readonly ok: false;
       readonly grund: 'ungueltig' | 'adminrechte' | 'eigene-app' | 'rechte-unbekannt' | 'erhoeht' | 'nicht-installiert' | 'abgelehnt' | 'fehler' | 'kein-download' | 'zu-alt';
@@ -293,6 +317,47 @@ export interface VerbundOptionen {
   istErhoeht?: () => Promise<boolean>;
   spawn?: (...args: any[]) => any;
   jetzt?: () => number;
+  /** Wechsel im gleichen Fenster (Verbund 1.1): Hauptfenster der App. */
+  fenster?: () => FensterLike | null;
+  /** true, wenn diese Version fensterUebernehmen() beim Start und in «second-instance» aufruft. */
+  fensterwechsel?: boolean;
+  /** electron.screen – Lage einer Übergabe prüfen (ohne: eigene Lage bleibt). */
+  bildschirm?: { getAllDisplays(): { workArea: Rechteck; bounds?: Rechteck }[] } | null;
+  /** Vorderes Fenster geschlossen: wie «X» in dieser App (Standard fenster.close()). */
+  gruppeGeschlossen?: (fenster: FensterLike) => void;
+  fensterOrdner?: string;
+  prozessLebt?: (pid: number) => boolean;
+  warteMs?: number;
+  intervallMs?: number;
+}
+
+export interface Rechteck {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+/** Die benutzten Teile eines BrowserWindow. */
+export interface FensterLike {
+  isDestroyed(): boolean;
+  isVisible(): boolean;
+  isMinimized(): boolean;
+  isMaximized(): boolean;
+  isFullScreen(): boolean;
+  getNormalBounds(): Rechteck;
+  getBounds(): Rechteck;
+  setBounds(r: Rechteck): void;
+  maximize(): void;
+  unmaximize(): void;
+  setFullScreen(an: boolean): void;
+  restore(): void;
+  show(): void;
+  hide(): void;
+  focus(): void;
+  close(): void;
+  on(ereignis: string, fn: (...args: any[]) => void): unknown;
+  once(ereignis: string, fn: (...args: any[]) => void): unknown;
+  removeListener(ereignis: string, fn: (...args: any[]) => void): unknown;
 }
 
 export interface IpcMainLike {
@@ -307,7 +372,8 @@ export interface Verbund {
   finden(id: string): Promise<Fund>;
   alleFinden(o?: { neu?: boolean }): Promise<Map<string, Fund>>;
   liste(o?: { neu?: boolean }): Promise<LeistenEintrag[]>;
-  starten(id: string): Promise<Ergebnis>;
+  /** eigenesFenster: true = eigenes Fenster (Umschalt+Klick), sonst Wechsel im gleichen Fenster, wenn beide Apps es können. */
+  starten(id: string, o?: { eigenesFenster?: boolean }): Promise<Ergebnis>;
   installieren(id: string): Promise<Ergebnis>;
   senden(ziel: string, aktion: string, werte?: Record<string, unknown>): Promise<Ergebnis>;
   mailVerfassen(felder?: MailFelder): Promise<Ergebnis>;
@@ -316,6 +382,12 @@ export interface Verbund {
   protokoll(electronApp: ProtokollAppLike): Promise<{ registriert: boolean; grund: string }>;
   absichten(argv: readonly string[]): { absichten: Absicht[]; fehler: { code: string; meldung: string }[] };
   dateien(argv: readonly string[]): string[];
+  /**
+   * Übergabe aus der Befehlszeile übernehmen (Wechsel im gleichen Fenster): erster Start mit zeigen: false direkt nach
+   * dem Erstellen des Fensters, «second-instance» mit zeigen: true. true, wenn eine gültige Übergabe da war.
+   */
+  fensterUebernehmen(argv: readonly string[], o?: { zeigen?: boolean }): boolean;
+  fensterZustand(): { readonly aktiv: boolean; readonly verdeckt: string | null; readonly deckt: string | null };
   ipc(o?: { senden?: boolean }): Record<string, (...args: any[]) => unknown>;
   ipcEinrichten(ipcMain: IpcMainLike, o?: { erlaubt?: ((event: any) => boolean) | null; senden?: boolean }): () => void;
 }

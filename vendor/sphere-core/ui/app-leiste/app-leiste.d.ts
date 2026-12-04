@@ -24,7 +24,8 @@ export interface LeistenErgebnis {
 /** Verbindung zum Hauptprozess (createVerbund().ipc() über das Preload-Skript). */
 export interface LeistenQuelle {
   liste(): Promise<LeistenEintrag[]>;
-  starten(id: string): Promise<LeistenErgebnis>;
+  /** o.eigenesFenster: Umschalt+Klick – eigenes Fenster statt Wechsel im gleichen Fenster (ab App-Leiste 1.1). */
+  starten(id: string, o?: { eigenesFenster?: boolean }): Promise<LeistenErgebnis>;
   installieren(id: string): Promise<LeistenErgebnis>;
 }
 /** design: folgt der Design-Grundlage des Kerns (design/tokens.css, --sph-*), also data-theme/data-app der App. */

@@ -5,7 +5,7 @@
 //   TypeScript: import { createVerbund } from '<…>/vendor/sphere-core/electron/suite'  (Typen: index.d.ts)
 // Kopie in einer App nie von Hand ändern.
 
-const VERBUND_VERSION = '1.0.1';
+const VERBUND_VERSION = '1.1.0';
 
 const { KATALOG, katalogEintrag, eintragFuerSchema, katalogPruefen } = require('./katalog.cjs');
 const {
@@ -13,6 +13,7 @@ const {
   lokalerPfadPruefen,
   appsOrdner,
   verknuepfungsOrdner,
+  fensterOrdner,
   installationsWurzeln,
   standardOrte,
   istStandardOrt,
@@ -52,6 +53,7 @@ const { startUmgebung, istErhoeht, programmStarten, Freigaben } = require('./sta
 const { linkArgumente, absichtenAusArgv, dateienAusArgv, AbsichtenPuffer, zweiteInstanzVerbinden } = require('./einzelinstanz.cjs');
 const { PROTOKOLL_ARGUMENTE, protokollBefehl, protokollRegistrieren, protokollEntfernen } = require('./protokoll.cjs');
 const { createVerbund, electronBestaetigung, eigeneInstallation, KANAELE, FREIGABEN_DATEI } = require('./verbund.cjs');
+const { FENSTER_VERSION, uebergabeBauen, uebergabePruefen, uebergabeAusArgv, lageSichtbar } = require('./fenster.cjs');
 
 module.exports = {
   VERBUND_VERSION,
@@ -102,6 +104,12 @@ module.exports = {
   kanalSchreiben,
   kanalLesen,
   kanalEntfernen,
+  // Wechsel im gleichen Fenster (Verbund 1.1)
+  FENSTER_VERSION,
+  uebergabeBauen,
+  uebergabePruefen,
+  uebergabeAusArgv,
+  lageSichtbar,
   // Anmeldung, Erkennen, Starten
   REGISTRIERUNG_FORMAT,
   registrierungLesen,
@@ -122,6 +130,7 @@ module.exports = {
   lokalerPfadPruefen,
   appsOrdner,
   verknuepfungsOrdner,
+  fensterOrdner,
   installationsWurzeln,
   standardOrte,
   istStandardOrt,

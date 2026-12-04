@@ -4,8 +4,9 @@
 // Ohne Electron testbar: Electron-Teile (Dialog, shell, ipcMain, app) werden von der App übergeben.
 
 const os = require('node:os');
+const fs = require('./fs.cjs');
 const { KATALOG, katalogEintrag, DOWNLOAD_RE } = require('./katalog.cjs');
-const { appsOrdner: standardAppsOrdner, pfadModul, lokalerPfadPruefen, istGewoehnlicheDatei } = require('./pfade.cjs');
+const { appsOrdner: standardAppsOrdner, fensterOrdner: standardFensterOrdner, pfadModul, lokalerPfadPruefen, istGewoehnlicheDatei } = require('./pfade.cjs');
 const { appFinden, appsFinden, kandidatPruefen } = require('./finden.cjs');
 const { registrierungSchreiben } = require('./registrierung.cjs');
 const { deinstallationsEintraege } = require('./registry.cjs');
@@ -13,6 +14,20 @@ const { LINK_VERSION, linkBauen, mailtoBauen, aktionsSchema, aktionenVon } = req
 const { absichtenAusArgv, dateienAusArgv } = require('./einzelinstanz.cjs');
 const { protokollRegistrieren } = require('./protokoll.cjs');
 const { istErhoeht, programmStarten, Freigaben } = require('./starten.cjs');
+const {
+  FENSTER_VERSION,
+  nonceNeu,
+  uebergabeBauen,
+  uebergabeAusArgv,
+  lageSichtbar,
+  quittungSchreiben,
+  quittungLesen,
+  geschlossenMelden,
+  istGeschlossen,
+  uebergabeEntfernen,
+  alteEntfernen,
+  prozessLebt: standardProzessLebt,
+} = require('./fenster.cjs');
 
 const FREIGABEN_DATEI = 'sphere-verbund.json';
 const KANAELE = Object.freeze({
@@ -83,7 +98,13 @@ function electronBestaetigung({ dialog, fenster = () => null }) {
  *   bestaetigen  async ({ app, name, exe, version, art }) => boolean – einmalige Rückfrage (electronBestaetigung)
  *   oeffneExtern async (url) – Download-Seite im Browser (shell.openExternal)
  *   log          (meldung, detail?) – Warnungen (nie Link-Inhalte)
- *   Tests: plattform, env, home, appsOrdner, deinstallation, istErhoeht, spawn, jetzt
+ *   Wechsel im gleichen Fenster (Verbund 1.1, docs/verbund.md 2.4 Punkt 9):
+ *   fenster        () => Hauptfenster (BrowserWindow) oder null
+ *   fensterwechsel true, wenn diese Version fensterUebernehmen() beim Start und in «second-instance» aufruft
+ *   bildschirm     electron.screen (Lage der Übergabe prüfen – ohne bleibt die eigene Lage)
+ *   gruppeGeschlossen (fenster) – das vordere Fenster wurde geschlossen: wie «X» (Standard fenster.close())
+ *   Tests: plattform, env, home, appsOrdner, fensterOrdner, deinstallation, istErhoeht, spawn, jetzt, prozessLebt,
+ *          warteMs (Quittung, Standard 20 s), intervallMs
  */
 function createVerbund(o = {}) {
   const eigene = katalogEintrag(o.app);
@@ -105,6 +126,14 @@ function createVerbund(o = {}) {
   const jetzt = typeof o.jetzt === 'function' ? o.jetzt : Date.now;
   const log = typeof o.log === 'function' ? o.log : () => {};
   const freigaben = new Freigaben({ datei: o.datenOrdner ? pfadModul(plattform).join(o.datenOrdner, FREIGABEN_DATEI) : null, plattform });
+  const fensterOrdner = o.fensterOrdner || standardFensterOrdner({ env, plattform, home });
+  const fensterHolen = typeof o.fenster === 'function' ? o.fenster : null;
+  const wechselAktiv = o.fensterwechsel === true && !!fensterHolen;
+  const bildschirm = o.bildschirm || null;
+  const gruppeGeschlossen = typeof o.gruppeGeschlossen === 'function' ? o.gruppeGeschlossen : (w) => w.close();
+  const prozessLebt = typeof o.prozessLebt === 'function' ? o.prozessLebt : standardProzessLebt;
+  const warteMs = Number.isInteger(o.warteMs) && o.warteMs > 0 ? o.warteMs : 20000;
+  const intervallMs = Number.isInteger(o.intervallMs) && o.intervallMs > 0 ? o.intervallMs : 150;
 
   let deinstCache = null;
   const deinstallationGecacht = () => {
@@ -175,11 +204,277 @@ function createVerbund(o = {}) {
     return null;
   }
 
+  // ---------------------------------------------------------------- Wechsel im gleichen Fenster
+  let verdeckt = null; // diese App hat sich für eine andere versteckt: { nonce, durch, pid, timer }
+  let deckt = null; // diese App ist vor einer versteckten: { nonce, von }
+  const verbundeneFenster = new WeakSet();
+
+  function hauptfenster() {
+    if (!fensterHolen) return null;
+    let w = null;
+    try {
+      w = fensterHolen();
+    } catch {
+      w = null;
+    }
+    if (!w || (typeof w.isDestroyed === 'function' && w.isDestroyed())) return null;
+    return w;
+  }
+
+  const zeitgeber = (fn, ms, wiederholen = false) => {
+    const t = wiederholen ? setInterval(fn, ms) : setTimeout(fn, ms);
+    if (t && typeof t.unref === 'function') t.unref();
+    return t;
+  };
+
+  function beobachtungBeenden() {
+    if (verdeckt && verdeckt.timer) clearInterval(verdeckt.timer);
+    verdeckt = null;
+  }
+
+  /** Das vordere Fenster (diese App) wurde geschlossen: der versteckten App melden (einmal). */
+  function geschlossenWeitergeben() {
+    const d = deckt;
+    deckt = null;
+    if (!d) return;
+    try {
+      geschlossenMelden({ ordner: fensterOrdner, nonce: d.nonce, plattform });
+    } catch (err) {
+      log('Verbund: geschlossenes Fenster nicht gemeldet', err && err.message);
+    }
+  }
+
+  /** Ereignisse am Hauptfenster einmal anhängen. */
+  function fensterEreignisse(w) {
+    if (verbundeneFenster.has(w) || typeof w.on !== 'function') return;
+    verbundeneFenster.add(w);
+    // Wieder sichtbar (Wechsel zurück, Start aus dem Startmenü, Infobereich): nicht mehr versteckt
+    w.on('show', () => {
+      if (verdeckt) beobachtungBeenden();
+    });
+    // «X»: erst melden, wenn das Fenster wirklich weg oder versteckt ist (Rückfrage mit «Abbrechen» zählt nicht)
+    w.on('close', () => {
+      setImmediate(() => {
+        let weg = true;
+        try {
+          weg = w.isDestroyed() || !w.isVisible();
+        } catch {
+          weg = true;
+        }
+        if (weg) geschlossenWeitergeben();
+      });
+    });
+    w.on('closed', () => geschlossenWeitergeben());
+  }
+
+  /** Vorbereiten: Ziel versteht die Übergabe (Registrierung), eigenes Fenster sichtbar → { nonce, uebergabe, w } */
+  function wechselVorbereiten(f) {
+    if (!wechselAktiv || !f || f.quelle !== 'registrierung' || !f.registrierung) return null;
+    if (!(Number.isInteger(f.registrierung.fenster) && f.registrierung.fenster >= FENSTER_VERSION)) return null;
+    const w = hauptfenster();
+    if (!w) return null;
+    try {
+      if (!w.isVisible() || w.isMinimized()) return null;
+      const zustand = w.isFullScreen() ? 'vollbild' : w.isMaximized() ? 'maximiert' : 'normal';
+      const nonce = nonceNeu();
+      return { nonce, uebergabe: uebergabeBauen({ nonce, von: eigene.id, bounds: w.getNormalBounds(), zustand }), w };
+    } catch (err) {
+      log('Verbund: Fenster nicht übergeben', err && err.message);
+      return null;
+    }
+  }
+
+  /** Auf die Quittung der Ziel-App warten, dann das eigene Fenster verstecken. Ohne Quittung bleibt es sichtbar. */
+  function wechselAbwarten(wx, ziel) {
+    try {
+      alteEntfernen({ ordner: fensterOrdner, plattform });
+    } catch {
+      /* egal */
+    }
+    const start = Date.now();
+    const pruefen = () => {
+      const q = quittungLesen({ ordner: fensterOrdner, nonce: wx.nonce, plattform });
+      if (q && q.app === ziel) {
+        try {
+          fs.rmSync(pfadModul(plattform).join(fensterOrdner, `${wx.nonce}.da`), { force: true });
+        } catch {
+          /* egal */
+        }
+        verstecken(wx, q);
+        return;
+      }
+      if (Date.now() - start >= warteMs) {
+        uebergabeEntfernen({ ordner: fensterOrdner, nonce: wx.nonce, plattform });
+        log('Verbund: keine Quittung – Fenster bleibt sichtbar');
+        return;
+      }
+      zeitgeber(pruefen, intervallMs);
+    };
+    zeitgeber(pruefen, intervallMs);
+  }
+
+  function verstecken(wx, q) {
+    const w = wx.w;
+    if (!w || (typeof w.isDestroyed === 'function' && w.isDestroyed())) return;
+    fensterEreignisse(w);
+    beobachtungBeenden();
+    const v = { nonce: wx.nonce, durch: q.app, pid: q.pid, timer: null };
+    verdeckt = v;
+    try {
+      w.hide();
+    } catch (err) {
+      log('Verbund: Fenster nicht versteckt', err && err.message);
+    }
+    v.timer = zeitgeber(() => beobachten(v), Math.max(intervallMs, 500), true);
+  }
+
+  /** Versteckt: vorderes Fenster geschlossen → wie «X»; vordere App beendet (Absturz) → wieder zeigen. */
+  function beobachten(v) {
+    if (verdeckt !== v) return;
+    if (istGeschlossen({ ordner: fensterOrdner, nonce: v.nonce, plattform })) {
+      beobachtungBeenden();
+      uebergabeEntfernen({ ordner: fensterOrdner, nonce: v.nonce, plattform });
+      const w = hauptfenster();
+      if (w) {
+        try {
+          gruppeGeschlossen(w);
+        } catch (err) {
+          log('Verbund: Schliessen nach der Gruppe fehlgeschlagen', err && err.message);
+        }
+      }
+      return;
+    }
+    if (v.pid && !prozessLebt(v.pid)) {
+      beobachtungBeenden();
+      uebergabeEntfernen({ ordner: fensterOrdner, nonce: v.nonce, plattform });
+      const w = hauptfenster();
+      if (w) {
+        try {
+          w.show();
+        } catch {
+          /* egal */
+        }
+      }
+    }
+  }
+
+  /**
+   * Ziel-App: Übergabe aus der Befehlszeile (erster Start mit zeigen: false, direkt nach dem Erstellen des Fensters –
+   * die App zeigt es selbst; «second-instance» mit zeigen: true). Übernimmt Lage, Grösse und Zustand (nur auf einem
+   * sichtbaren Bildschirm), zeigt das Fenster und quittiert. Ergebnis true, wenn eine gültige Übergabe da war.
+   */
+  function fensterUebernehmen(argv, { zeigen = true } = {}) {
+    if (!wechselAktiv) return false;
+    const u = uebergabeAusArgv(argv);
+    if (!u || u.von === eigene.id) return false;
+    const w = hauptfenster();
+    if (!w) return false;
+    fensterEreignisse(w);
+    const zustandSetzen = () => {
+      try {
+        if (w.isDestroyed()) return;
+        if (u.zustand === 'maximiert' && !w.isMaximized()) w.maximize();
+        if (u.zustand === 'vollbild' && !w.isFullScreen()) w.setFullScreen(true);
+      } catch (err) {
+        log('Verbund: Zustand nicht übernommen', err && err.message);
+      }
+    };
+    // Lage setzen (normale Grösse). Wiederherstellen aus maximiert/Vollbild wirkt je nach System erst danach und brächte
+    // die alte Grösse zurück – darum nach dem Ereignis und kurz darauf nochmals, solange das Fenster normal ist.
+    const lageSetzen = () => {
+      try {
+        if (w.isDestroyed() || w.isMaximized() || w.isFullScreen()) return;
+        const b = w.getBounds(); // normaler Zustand: tatsächliche Lage (getNormalBounds hinkt unter Linux nach)
+        if (b.x !== u.bounds.x || b.y !== u.bounds.y || b.width !== u.bounds.width || b.height !== u.bounds.height) w.setBounds(u.bounds);
+      } catch {
+        /* egal */
+      }
+    };
+    try {
+      const displays = bildschirm && typeof bildschirm.getAllDisplays === 'function' ? bildschirm.getAllDisplays() : [];
+      if (lageSichtbar(u.bounds, displays)) {
+        if (w.isFullScreen() && u.zustand !== 'vollbild') {
+          w.once('leave-full-screen', lageSetzen);
+          w.setFullScreen(false);
+        }
+        if (w.isMaximized() && u.zustand !== 'maximiert') {
+          w.once('unmaximize', lageSetzen);
+          w.unmaximize();
+        }
+        if (w.isMinimized()) w.restore();
+        w.setBounds(u.bounds);
+        zeitgeber(lageSetzen, 60);
+        zeitgeber(lageSetzen, 160);
+        if (!zeigen && !w.isVisible() && u.zustand !== 'normal') {
+          // Erster Start: maximize() würde das noch leere Fenster zeigen – erst, wenn der Inhalt bereit ist
+          // (ready-to-show, vor dem Handler der App, die gleich danach zeigt) bzw. beim Zeigen
+          let gesetzt = false;
+          const einmal = () => {
+            if (!gesetzt) {
+              gesetzt = true;
+              zustandSetzen();
+            }
+          };
+          w.once('ready-to-show', einmal);
+          w.once('show', einmal);
+        } else {
+          zustandSetzen();
+        }
+      }
+    } catch (err) {
+      log('Verbund: Lage nicht übernommen', err && err.message);
+    }
+    let quittiert = false;
+    const quittieren = () => {
+      if (quittiert) return;
+      quittiert = true;
+      try {
+        if (w.isDestroyed() || !w.isVisible()) return;
+        quittungSchreiben({ ordner: fensterOrdner, nonce: u.nonce, app: eigene.id, plattform });
+        deckt = { nonce: u.nonce, von: u.von };
+      } catch (err) {
+        log('Verbund: Quittung nicht geschrieben', err && err.message);
+      }
+    };
+    // kurz warten, damit das Fenster an seinem Platz gezeichnet ist, bevor sich das andere versteckt
+    const spaeter = () => zeitgeber(quittieren, 200);
+    if (zeigen) {
+      try {
+        if (w.isMinimized()) w.restore();
+        w.show();
+        w.focus();
+      } catch {
+        /* egal */
+      }
+      spaeter();
+    } else if (w.isVisible()) {
+      spaeter();
+    } else {
+      w.once('show', spaeter);
+      zeitgeber(() => {
+        if (!quittiert) {
+          try {
+            w.removeListener('show', spaeter);
+          } catch {
+            /* egal */
+          }
+        }
+      }, 15000);
+    }
+    return true;
+  }
+
+  /** Zustand für Prüfungen und Protokolle (ohne Zufallswerte). */
+  const fensterZustand = () =>
+    Object.freeze({ aktiv: wechselAktiv, verdeckt: verdeckt ? verdeckt.durch : null, deckt: deckt ? deckt.von : null });
+
   /**
    * Startet bzw. wechselt zu einer App (läuft sie schon, holt sie sich selbst nach vorne).
    * argumente: nur intern (senden/mailVerfassen/oeffnenMit) – nie aus der Oberfläche.
+   * eigenesFenster: true = wie früher in einem eigenen Fenster (Umschalt+Klick), sonst Wechsel im gleichen Fenster,
+   * wenn beide Apps das können.
    */
-  async function starten(id, { argumente = [] } = {}) {
+  async function starten(id, { argumente = [], eigenesFenster = false } = {}) {
     const e = katalogEintrag(typeof id === 'string' ? id : '');
     if (!e) return nein('ungueltig', 'Unbekannte App');
     if (e.adminrechte) return nein('adminrechte', `${e.name} braucht Administratorrechte – bitte über das Startmenü öffnen.`);
@@ -208,9 +503,14 @@ function createVerbund(o = {}) {
     }
     const k = kandidatPruefen(f.exe, e, { plattform }); // unmittelbar vor dem Start nochmals
     if (!k.ok) return nein('fehler', `${e.name} konnte nicht gestartet werden (${k.grund}).`);
+    const wechsel = !eigenesFenster && !argumente.length ? wechselVorbereiten(f) : null;
     try {
-      const pid = await programmStarten(k.exe, argumente, { spawn, env, plattform });
+      const pid = await programmStarten(k.exe, wechsel ? ['--', wechsel.uebergabe] : argumente, { spawn, env, plattform });
       zuletztGestartet.set(e.id, t);
+      if (wechsel) {
+        wechselAbwarten(wechsel, e.id);
+        return Object.freeze({ ok: true, pid, gleichesFenster: true });
+      }
       return Object.freeze({ ok: true, pid });
     } catch (err) {
       return nein('fehler', `${e.name} konnte nicht gestartet werden (${err && err.message}).`);
@@ -292,7 +592,17 @@ function createVerbund(o = {}) {
   function anmelden({ symbol = null } = {}) {
     if (!eigeneExe || !eigeneArt || !eigeneVersion) return Object.freeze({ geschrieben: false, grund: 'keine gepackte Version' });
     try {
-      return registrierungSchreiben({ ordner, app: eigene.id, version: eigeneVersion, exe: eigeneExe, art: eigeneArt, aktionen, symbol, plattform });
+      return registrierungSchreiben({
+        ordner,
+        app: eigene.id,
+        version: eigeneVersion,
+        exe: eigeneExe,
+        art: eigeneArt,
+        aktionen,
+        symbol,
+        fenster: wechselAktiv ? FENSTER_VERSION : null,
+        plattform,
+      });
     } catch (err) {
       log('Verbund: Anmeldung fehlgeschlagen', err && err.message);
       return Object.freeze({ geschrieben: false, grund: err && err.message });
@@ -312,7 +622,10 @@ function createVerbund(o = {}) {
   function ipc({ senden: mitSenden = false } = {}) {
     const h = {
       [KANAELE.liste]: () => liste(),
-      [KANAELE.starten]: (id) => starten(typeof id === 'string' ? id : ''),
+      [KANAELE.starten]: (id, optionen) =>
+        starten(typeof id === 'string' ? id : '', {
+          eigenesFenster: !!(optionen && typeof optionen === 'object' && !Array.isArray(optionen) && optionen.eigenesFenster === true),
+        }),
       [KANAELE.installieren]: (id) => installieren(typeof id === 'string' ? id : ''),
     };
     if (mitSenden) {
@@ -354,6 +667,8 @@ function createVerbund(o = {}) {
     protokoll,
     absichten,
     dateien,
+    fensterUebernehmen,
+    fensterZustand,
     ipc,
     ipcEinrichten,
   });

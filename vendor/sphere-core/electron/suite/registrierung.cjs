@@ -63,6 +63,8 @@ function registrierungPruefen(obj, { app, plattform = process.platform } = {}) {
   const bekannte = aktionenVon(app);
   const aktionen = Array.isArray(feld('aktionen')) ? [...new Set(feld('aktionen').filter((a) => typeof a === 'string' && bekannte.includes(a)))] : [];
   const slk = Array.isArray(feld('slk')) ? [...new Set(feld('slk').filter((v) => Number.isInteger(v) && v >= 1 && v <= 9))] : [];
+  // Wechsel im gleichen Fenster (Verbund 1.1): Version der Übergabe, die diese App versteht – ältere Dateien ohne Feld
+  const fenster = Number.isInteger(feld('fenster')) && feld('fenster') >= 1 && feld('fenster') <= 9 ? feld('fenster') : null;
   return {
     ok: true,
     daten: Object.freeze({
@@ -73,6 +75,7 @@ function registrierungPruefen(obj, { app, plattform = process.platform } = {}) {
       links,
       aktionen: Object.freeze(aktionen),
       slk: Object.freeze(slk),
+      fenster,
       protokoll: feld('protokoll') === e.schema ? e.schema : null,
       symbol: symbolPruefen(feld('symbol')),
     }),
@@ -108,6 +111,7 @@ function registrierungSchreiben({
   art,
   aktionen = aktionenVon(app),
   symbol = null,
+  fenster = null,
   plattform = process.platform,
   existiert = fs.existsSync,
   jetzt = () => new Date(),
@@ -124,6 +128,7 @@ function registrierungSchreiben({
   const akt = [...new Set(aktionen)];
   for (const a of akt) if (!bekannte.includes(a)) throw new Error(`Aktion ${a} gibt es für ${app} nicht`);
   if (symbol !== null && !symbolPruefen(symbol)) throw new Error('Symbol ungültig (PNG 16–256 px, höchstens 48 KB)');
+  if (fenster !== null && !(Number.isInteger(fenster) && fenster >= 1 && fenster <= 9)) throw new Error('Fenster-Version ungültig');
 
   const vorher = registrierungLesen({ ordner, app, plattform });
   if (vorher.ok && art !== 'installer' && vorher.daten.art === 'installer' && !gleicherPfad(vorher.daten.exe, p.pfad, plattform) && existiert(vorher.daten.exe)) {
@@ -142,12 +147,14 @@ function registrierungSchreiben({
     slk: [SLK_VERSION],
     symbol,
   };
+  // nur mit Wechsel im gleichen Fenster (ältere Leser übergehen unbekannte Felder)
+  if (fenster !== null) inhalt.fenster = fenster;
   if (vorher.ok) {
     const d = vorher.daten;
     const gleich =
       d.version === version && d.exe === p.pfad && d.art === art && d.links === inhalt.links &&
       JSON.stringify(d.aktionen) === JSON.stringify(akt) && JSON.stringify(d.slk) === JSON.stringify(inhalt.slk) &&
-      d.protokoll === inhalt.protokoll && d.symbol === symbol;
+      d.protokoll === inhalt.protokoll && d.symbol === symbol && d.fenster === fenster;
     if (gleich) return { geschrieben: false, grund: 'unverändert' };
   }
   jsonAtomarSchreiben(registrierungsDatei(ordner, app, plattform), { ...inhalt, aktualisiert: jetzt().toISOString() }, 0o644);

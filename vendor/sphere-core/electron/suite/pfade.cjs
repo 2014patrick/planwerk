@@ -96,6 +96,8 @@ const sphereOrdner = (o = {}) => pfadModul(o.plattform).join(lokalerDatenOrdner(
 const appsOrdner = (o = {}) => pfadModul(o.plattform).join(sphereOrdner(o), 'Apps');
 /** %LOCALAPPDATA%\Sphere Interactive\Verknuepfungen – sphere-link-Dateien (wie Planwerk 1.1) */
 const verknuepfungsOrdner = (o = {}) => pfadModul(o.plattform).join(sphereOrdner(o), 'Verknuepfungen');
+/** %LOCALAPPDATA%\Sphere Interactive\Fenster – Quittungen für den Wechsel im gleichen Fenster (fenster.cjs) */
+const fensterOrdner = (o = {}) => pfadModul(o.plattform).join(sphereOrdner(o), 'Fenster');
 
 /**
  * Standard-Installationsorte: %LOCALAPPDATA%\Programs (pro Benutzer: electron-builder one-click, Inno, NSIS) und
@@ -269,6 +271,7 @@ module.exports = {
   sphereOrdner,
   appsOrdner,
   verknuepfungsOrdner,
+  fensterOrdner,
   installationsWurzeln,
   standardOrte,
   istStandardOrt,
