@@ -8,12 +8,17 @@
 // quelle: { liste(), starten(id), installieren(id) } – im Hauptprozess createVerbund().ipc(), im Preload weitergereicht.
 // Die Oberfläche bekommt keine Pfade und kann nur Katalog-IDs starten; Rückfragen zeigt der Hauptprozess.
 // CSP: keine Inline-Styles, kein innerHTML, Symbole als data:-URL (img-src data: nötig).
+//
+// Tastatur: Alt+A und Alt+1 … 9 überall. Solange der Fokus in der offenen Leiste ist, gehören ihr die Tasten (Zeichen,
+// Pfeile, Enter, Esc, Tab, Entf …): sie gehen nicht an die App (window, Capture-Phase, stopImmediatePropagation –
+// auch keyup/keypress derselben Taste). Strg/Alt/Win-Kombinationen und F-Tasten gehen immer an die App.
 
 import { SYMBOLE } from './symbole.js';
 import {
   eintraegePruefen,
   gruppieren,
   tasteAuswerten,
+  leisteBehaeltTaste,
   navigation,
   typAhead,
   kachelBeschriftung,
@@ -22,7 +27,7 @@ import {
   feldLage,
 } from './logik.js';
 
-export const APP_LEISTE_VERSION = '1.0.1';
+export const APP_LEISTE_VERSION = '1.0.2';
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const THEMEN = ['dunkel', 'hell', 'auto', 'design'];
 
@@ -71,6 +76,7 @@ export class AppLeiste {
     this.beschaeftigt = new Set();
     this.fokusId = null;
     this.zerstoert = false;
+    this._geschluckt = new Set(); // e.code der Tasten, deren keydown die Leiste behalten hat (keyup/keypress folgen)
     this.popover = typeof this.w.HTMLElement === 'function' && Object.prototype.hasOwnProperty.call(this.w.HTMLElement.prototype, 'popover');
 
     const d = this.d;
@@ -128,12 +134,24 @@ export class AppLeiste {
       const k = e.target && e.target.closest ? e.target.closest('.sal-app') : null;
       if (k && this.inhalt.contains(k)) this.aktivieren(k.dataset.id);
     });
-    this.feld.addEventListener('keydown', (e) => this._feldTaste(e));
+    // Rückfall, falls die Leiste in einem geschlossenen Shadow-DOM steckt (dann sieht window das Ziel nicht):
+    // Navigation hier, Taste nicht weiter nach aussen.
+    this.feld.addEventListener('keydown', (e) => {
+      if (!leisteBehaeltTaste(e, { ort: 'feld' })) return;
+      this._feldTaste(e);
+      this._behalten(e, false);
+    });
     this.feld.addEventListener('focusout', (e) => {
       if (this.offen && e.relatedTarget && !this.element.contains(e.relatedTarget)) this.schliessen();
     });
+    // window, Capture-Phase: vor allen Tasten-Handlern der App, die danach registriert werden (das ist der Normalfall)
     this._tasten = (e) => this._globaleTaste(e);
+    this._tastenLos = (e) => this._tasteLos(e);
+    this._vergessen = () => this._geschluckt.clear();
     this.w.addEventListener('keydown', this._tasten, true);
+    this.w.addEventListener('keyup', this._tastenLos, true);
+    this.w.addEventListener('keypress', this._tastenLos, true);
+    this.w.addEventListener('blur', this._vergessen);
     this._groesse = () => {
       if (this.offen) this._positionieren();
     };
@@ -282,6 +300,9 @@ export class AppLeiste {
       /* egal */
     }
     this.w.removeEventListener('keydown', this._tasten, true);
+    this.w.removeEventListener('keyup', this._tastenLos, true);
+    this.w.removeEventListener('keypress', this._tastenLos, true);
+    this.w.removeEventListener('blur', this._vergessen);
     this.w.removeEventListener('resize', this._groesse);
     if (this._aussen) this.d.removeEventListener('pointerdown', this._aussen, true);
     this.element.remove();
@@ -289,13 +310,76 @@ export class AppLeiste {
 
   // ------------------------------------------------------------------------------------------- intern --
   _globaleTaste(e) {
-    if (!this.tastenkuerzel || this.zerstoert || !this.element.isConnected) return;
-    const a = tasteAuswerten(e);
-    if (!a) return;
-    e.preventDefault();
-    e.stopPropagation();
-    if (a.typ === 'leiste') this.umschalten();
-    else this.taste(a.taste);
+    if (this.zerstoert || !this.element.isConnected) return;
+    if (e.repeat && (e.altKey || e.ctrlKey || e.metaKey) && this._geschluckt.has(e.code)) {
+      // gehaltenes Alt+A / Alt+Ziffer: nicht nochmals auslösen, aber auch nicht an die App
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return;
+    }
+    if (this.tastenkuerzel) {
+      const a = tasteAuswerten(e);
+      if (a) {
+        this._behalten(e, true);
+        if (a.typ === 'leiste') this.umschalten();
+        else this.taste(a.taste);
+        return;
+      }
+    }
+    const offen = this.offen;
+    if (offen && this._enthaelt(e, this.feld)) {
+      if (!leisteBehaeltTaste(e, { ort: 'feld' })) return this._freigeben(e);
+      this._feldTaste(e); // Pfeile, Pos1/Ende, Tipp-Suche, Esc ohne Popover; Enter/Leertaste/Tab/Esc bleiben Browser-Standard
+      this._behalten(e, false);
+      return;
+    }
+    if (this._enthaelt(e, this.knopf)) {
+      if (!leisteBehaeltTaste(e, { ort: 'knopf', offen })) return this._freigeben(e);
+      if (offen && /^(Arrow|Home$|End$)/.test(e.key)) {
+        e.preventDefault();
+        const z = this._startId();
+        if (z) this._fokus(z); // vom Knopf ins offene Feld
+      } else if (offen && !this.popover && (e.key === 'Escape' || e.key === 'Esc')) {
+        e.preventDefault();
+        this.schliessen();
+      }
+      this._behalten(e, false);
+      return;
+    }
+    this._freigeben(e);
+  }
+
+  /** keyup/keypress: gehört zu einer Taste, deren keydown die Leiste behalten hat → auch nicht an die App. */
+  _tasteLos(e) {
+    const code = typeof e.code === 'string' ? e.code : '';
+    if (!code || !this._geschluckt.has(code)) return;
+    if (e.type === 'keyup') this._geschluckt.delete(code);
+    e.stopImmediatePropagation();
+  }
+
+  /** Taste gehört der Leiste: nicht an die App (auch keine Handler, die nach der Leiste auf window registriert sind). */
+  _behalten(e, standardVerhindern) {
+    if (standardVerhindern) e.preventDefault();
+    e.stopImmediatePropagation();
+    if (typeof e.code === 'string' && e.code) this._geschluckt.add(e.code);
+  }
+
+  /** Taste gehört der App (z. B. Fokus inzwischen ausserhalb): keyup/keypress dieser Taste nicht mehr abfangen. */
+  _freigeben(e) {
+    if (typeof e.code === 'string' && e.code) this._geschluckt.delete(e.code);
+  }
+
+  /** Liegt das Ziel der Taste in knoten? (composedPath: auch in einem offenen Shadow-DOM) */
+  _enthaelt(e, knoten) {
+    const pfad = typeof e.composedPath === 'function' ? e.composedPath() : [];
+    if (pfad.length) return pfad.includes(knoten);
+    return !!e.target && typeof knoten.contains === 'function' && e.target instanceof this.w.Node && knoten.contains(e.target);
+  }
+
+  _startId() {
+    if (this.fokusId) return this.fokusId;
+    const l = this.eintraege || [];
+    return (l.find((x) => x.zustand === 'aktuell') || l[0] || {}).id || null;
   }
 
   _feldTaste(e) {

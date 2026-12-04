@@ -65,6 +65,30 @@ export function tasteAuswerten(e) {
   return null;
 }
 
+// Tasten, die das offene Feld selbst verarbeitet (Navigation, Auswahl, Schliessen, Fokus) – dazu alle Zeichen.
+const FELD_TASTEN = new Set([
+  'Enter', 'Escape', 'Esc', 'Tab', 'Backspace', 'Delete', 'Del', 'Spacebar',
+  'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Up', 'Down', 'Left', 'Right',
+  'Home', 'End', 'PageUp', 'PageDown',
+]);
+
+/**
+ * Behält die Leiste diese Taste (gibt sie nicht an die App weiter)?
+ *   ort 'feld':  Fokus im offenen Feld – alle Zeichen (auch mit Umschalt, Ziffern, Leertaste), Enter, Esc, Tab,
+ *                Pfeile, Pos1/Ende, Bild auf/ab, Rücktaste, Entf. Sonst lösten sie Kürzel der App aus (Buchstabe =
+ *                Werkzeug, Entf = Auswahl löschen, Enter/Esc …), während man in der Leiste ist.
+ *   ort 'knopf': Fokus auf dem Knopf – offen wie im Feld, geschlossen nur Enter und Leertaste (öffnen).
+ * Nie: Kombinationen mit Strg, Alt oder Win (Befehle der App, Alt Gr = Strg+Alt) und F1–F24 – die gehen immer an
+ * die App. Alt+A und Alt+1 … 9 behandelt tasteAuswerten.
+ */
+export function leisteBehaeltTaste(e, { ort, offen = false } = {}) {
+  if (!e || e.ctrlKey || e.altKey || e.metaKey) return false;
+  const key = typeof e.key === 'string' ? e.key : '';
+  if (ort === 'feld' || (ort === 'knopf' && offen)) return key.length === 1 || FELD_TASTEN.has(key);
+  if (ort === 'knopf') return key === 'Enter' || key === ' ' || key === 'Spacebar';
+  return false;
+}
+
 /**
  * Nächste Kachel bei Pfeiltasten im Raster mit Gruppen. laengen: Anzahl Kacheln pro Gruppe (flach durchnummeriert),
  * spalten: Kacheln pro Zeile, index: aktuelle Kachel, richtung: 'links'|'rechts'|'oben'|'unten'|'anfang'|'ende'.

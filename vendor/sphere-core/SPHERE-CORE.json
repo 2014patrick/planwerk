@@ -2,7 +2,7 @@
   "format": 1,
   "hinweis": "Kopie des gemeinsamen Kerns von Sphere Interactive (Teile: update, vault, design, suite, app-leiste). Nicht von Hand ändern: im Kern ändern, testen und neu kopieren. Prüfen: node vendor/sphere-core/scripts/sync.mjs --check <app-repo>",
   "version": "1.0.2",
-  "commit": "4a52164ff86d6562100fa22463dbbc7f70ba5521",
+  "commit": "ca41489094479888fb28eff07b2ea03a7d728bf3",
   "parts": [
     "update",
     "vault",
@@ -15,7 +15,7 @@
     "vault": "1.0.0",
     "design": "1.1.1",
     "suite": "1.0.1",
-    "app-leiste": "1.0.1"
+    "app-leiste": "1.0.2"
   },
   "files": {
     "electron/update/core.cjs": "053de1336d6b4f1ab7a64f568fa47aab4dc0c964527934a55f25b5b481e65467",
@@ -74,10 +74,10 @@
     "electron/suite/verknuepfung.cjs": "cc1150fc184c1c80aee2d0c68c1325e4267762916ae811b1d3487935c624fbed",
     "ui/app-leiste/app-leiste.css": "84f6933d52b9a85ce8ffff749988773ba2fb9c852902fc82ebb3c9346160d291",
     "ui/app-leiste/app-leiste.d.ts": "d45213e558c6824a605adcd34fbc7596e1237e462445bce7b9ba89f0959f4336",
-    "ui/app-leiste/app-leiste.js": "9a3438cdc5351f505fdcf73d87fc2b9c2f1362695a7223f1d057f1db0bd1ec66",
-    "ui/app-leiste/logik.d.ts": "03e4784a7539b3c25b6306fbe807fd4b2980c3fcdc7847e416398c4aaa7a8901",
-    "ui/app-leiste/logik.js": "fc8c6692d33188ad9aeeccad4b272e0c79d8c0fdbcbcd890fbcfdf8abd2ef0e4",
-    "ui/app-leiste/package.json": "eb9eed34fc3bb659e9fcf5c2c1b5ef4ae55dda02e6d3015339a2493be6d98b35",
+    "ui/app-leiste/app-leiste.js": "0ef03cca51577d9523787ad4e311e1891a919ed589d8d932bd991320c8c1819e",
+    "ui/app-leiste/logik.d.ts": "749bdd2c3a4ade348a659eb760fa3abe55e6f3aa80ca5d37fd946a4b3b4b3901",
+    "ui/app-leiste/logik.js": "7a5b461c28322c5e717fbfe0c0d6e32f1c704691b6eb6c55f0476065b3c696d7",
+    "ui/app-leiste/package.json": "3fd70c16db045001c8163b914397693ce23dbe299e02ebb131b07939670f4b3d",
     "ui/app-leiste/symbole.d.ts": "b83d334432a1026c2fb6e93eb8a9bd992dfbe6b30d9b26abcae0fcc317dda21f",
     "ui/app-leiste/symbole.js": "6f57176f9ed0bee178d93bfaff421bb5b19f6ceba7be87d569311b014233b954"
   }
