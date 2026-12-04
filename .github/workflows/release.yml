@@ -178,22 +178,30 @@ jobs:
         run: node vendor/sphere-core/scripts/sync.mjs --check .
 
       - name: Portable .exe und Installer bauen
+        id: build
         run: npm run dist
 
+      # Die Prüfungen ab hier sind voneinander unabhängig: Schlägt eine fehl, laufen die anderen trotzdem (ein
+      # Windows-Lauf zeigt alle Funde). Der Job ist dann rot – veröffentlicht wird nur, wenn alles grün ist.
+
       - name: Paket prüfen (Kern vollständig, keine Notizen, Tests oder Schlüssel in app.asar)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: node scripts/check-package.js release/win-unpacked/resources/app.asar
 
       - name: Prüfungen unter Windows (Internet-Markierung, Selbsttests, gesperrte Dateien, Installer, Verbund, Deinstallation)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: node test/windows/ci.js
 
       # Der ganze Update-Weg aus der gebauten App heraus (Update-Kern, ohne PowerShell):
       # App legt die Datei als Update bereit → beendet sich → Setup bzw. Helfer spielt ein → Neustart.
       - name: Update aus der App heraus – installiert (inkl. stiller Deinstallation)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: pwsh
         timeout-minutes: 10
         run: ./vendor/sphere-core/ci/windows-update-test.ps1 -Mode installer -App "release/Planwerk-Setup-$env:V.exe" -AppId planwerk -ExeName Planwerk.exe -Version $env:V -Uninstall
 
       - name: Update aus der App heraus – portabel
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: pwsh
         timeout-minutes: 8
         run: ./vendor/sphere-core/ci/windows-update-test.ps1 -Mode portable -App "release/Planwerk-$env:V-portable.exe" -AppId planwerk -ExeName Planwerk.exe
@@ -201,9 +209,12 @@ jobs:
       # Echtes Update von der veröffentlichten Vorgängerversion: dabei läuft der Code von Planwerk 1.2.0 (Update-Kern,
       # Test-Schalter --sphere-update-test= mit SPHERE_UPDATE_TEST_OUT) und spielt die neue Version ein.
       - name: Planwerk 1.2.0 laden (Signatur und SHA-512 wie in der App geprüft)
+        id: alt
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: node scripts/fetch-release.js 1.2.0 alt-1.2.0
 
       - name: Echtes Update von Planwerk 1.2.0 – installiert (Daten, planwerk://, Deinstallation)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.alt.outcome == 'success' }}
         shell: pwsh
         timeout-minutes: 12
         env:
@@ -273,7 +284,7 @@ jobs:
           Get-Content "selbsttest-nach-$alt.json"
           if ($p.ExitCode -ne 0) { throw "Nach dem Update von $alt startet Planwerk nicht richtig" }
           $st = Get-Content "selbsttest-nach-$alt.json" -Raw | ConvertFrom-Json
-          if ($st.version -ne $env:V -or $st.variant -ne 'installed') { throw 'Nach dem Update: Version oder Variante falsch' }
+          if (-not $st.ok -or $st.version -ne $env:V -or $st.variant -ne 'installed') { throw 'Nach dem Update: Selbsttest, Version oder Variante falsch' }
           if (-not $st.checks.daten.ok -or -not $st.checks.daten.protected -or $st.checks.daten.projects -lt 1) { throw "Daten von Planwerk $alt nicht lesbar: $($st.checks.daten | ConvertTo-Json -Compress)" }
           # Still deinstallieren – entfernt planwerk://, die Daten bleiben
           Start-Process -FilePath (Join-Path $dir 'Uninstall Planwerk.exe') -ArgumentList '/S' -Wait
@@ -286,6 +297,7 @@ jobs:
           exit 0
 
       - name: Echtes Update von Planwerk 1.2.0 – portabel
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.alt.outcome == 'success' }}
         shell: pwsh
         timeout-minutes: 10
         env:
@@ -328,10 +340,13 @@ jobs:
           Start-Sleep -Seconds 3
           Get-Process Planwerk -ErrorAction SilentlyContinue | Stop-Process -Force
           Start-Sleep -Seconds 3
-          $p = Start-Process -FilePath $target -ArgumentList '--selftest', "`"$PWD\selbsttest-portabel-nach-$alt.json`"" -Wait -PassThru
-          Get-Content "selbsttest-portabel-nach-$alt.json"
-          if ($p.ExitCode -ne 0) { throw "Selbsttest der portablen EXE nach dem Update von $alt fehlgeschlagen" }
-          $st = Get-Content "selbsttest-portabel-nach-$alt.json" -Raw | ConvertFrom-Json
+          $out = "$PWD\selbsttest-portabel-nach-$alt.json"
+          $p = Start-Process -FilePath $target -ArgumentList '--selftest', "`"$out`"" -Wait -PassThru
+          # Der portable Starter entpackt zuerst – Ergebnis notfalls kurz abwarten
+          for ($i = 0; $i -lt 60 -and -not (Test-Path $out); $i++) { Start-Sleep -Seconds 1 }
+          Get-Content $out
+          $st = Get-Content $out -Raw | ConvertFrom-Json
+          if ($p.ExitCode -ne 0 -or -not $st.ok) { throw "Selbsttest der portablen EXE nach dem Update von $alt fehlgeschlagen" }
           if ($st.version -ne $env:V -or $st.variant -ne 'portable') { throw 'Nach dem Update: Version oder Variante falsch' }
           Write-Host "Echtes Update $alt → $env:V (portabel): in Ordnung"
           exit 0

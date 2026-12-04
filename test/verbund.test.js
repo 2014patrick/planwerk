@@ -178,7 +178,7 @@ test('Einbau: Anmeldung mit aufgabe/oeffnen, Protokoll über den Verbund, keine 
 });
 
 test('Paket: Kern-Teile im files-Eintrag, Prüfskript erkennt verbotene Dateien', () => {
-  const yml = fs.readFileSync(path.join(ROOT, 'electron-builder.yml'), 'utf8');
+  const yml = fs.readFileSync(path.join(ROOT, 'electron-builder.yml'), 'utf8').replace(/\r\n/g, '\n'); // Windows-Checkout: CRLF
   for (const p of ['vendor/sphere-core/electron/update/**', 'vendor/sphere-core/electron/vault/**', 'vendor/sphere-core/electron/suite/**', 'vendor/sphere-core/design/tokens.cjs']) {
     assert.ok(yml.includes(`  - ${p}\n`), p);
   }

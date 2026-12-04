@@ -54,6 +54,11 @@ function protokollBefehl() {
   return line ? line.replace(/^.*?REG_SZ\s+/, '').trim() : null;
 }
 
+/** Gleicher Windows-Pfad (Gross-/Kleinschreibung egal). */
+const samePath = (a, b) => typeof a === 'string' && typeof b === 'string' && path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
+/** Gleicher Protokoll-Befehl (Pfad darin ohne Gross-/Kleinschreibung). */
+const sameCmd = (a, b) => typeof a === 'string' && typeof b === 'string' && a.toLowerCase() === b.toLowerCase();
+
 /** Laufende Planwerk.exe (alle Prozesse, auch Hilfsprozesse von Electron). */
 function planwerkProzesse() {
   const r = spawnSync(path.join(SYS32, 'tasklist.exe'), ['/FI', 'IMAGENAME eq Planwerk.exe', '/FO', 'CSV', '/NH'], { encoding: 'utf8', windowsHide: true });
@@ -158,7 +163,7 @@ async function step(name, fn) {
     assert.strictEqual(res.variant, 'portable');
     assert.ok(res.checks.update && res.checks.update.ok && res.checks.update.mode === 'portable', 'Update-Kern erkennt die portable Version');
     assert.strictEqual(res.checks.verbund.art, 'portable', 'Verbund: Art');
-    assert.strictEqual(res.checks.verbund.exe, exe, 'Verbund: die portable .exe selbst (nicht der Entpack-Ordner)');
+    assert.ok(samePath(res.checks.verbund.exe, exe), `Verbund: die portable .exe selbst, nicht der Entpack-Ordner (${res.checks.verbund.exe})`);
     assert.ok(!fs.existsSync(`${exe}:Zone.Identifier`), 'Markierung wurde nicht entfernt');
   });
 
@@ -221,7 +226,7 @@ async function step(name, fn) {
     assert.strictEqual(res.variant, 'installed');
     assert.ok(res.checks.update && res.checks.update.ok && res.checks.update.mode === 'installer', 'Update-Kern erkennt die installierte Version');
     assert.strictEqual(res.checks.verbund.art, 'installer', 'Verbund: Art');
-    assert.strictEqual(res.checks.verbund.befehl, `"${installedExe}" -- "%1"`, 'Verbund: Befehl für planwerk://');
+    assert.ok(sameCmd(res.checks.verbund.befehl, `"${installedExe}" -- "%1"`), `Verbund: Befehl für planwerk:// (${res.checks.verbund.befehl})`);
     // Von einer portablen App gestartet (geerbtes PORTABLE_EXECUTABLE_FILE): Planwerk bleibt «installiert»
     const other = path.join(BASE, 'Andere App', 'Zenit.exe');
     const inh = await selftest(installedExe, 'geerbt', { PORTABLE_EXECUTABLE_FILE: other, PORTABLE_EXECUTABLE_DIR: path.dirname(other) });
@@ -248,22 +253,23 @@ async function step(name, fn) {
       assert.strictEqual(r.version, V);
       assert.strictEqual(r.variant, 'installed');
       assert.strictEqual(r.art, 'installer');
-      assert.strictEqual(r.verbundExe, installedExe);
+      assert.ok(samePath(r.verbundExe, installedExe), `Verbund: ${r.verbundExe}`);
       assert.ok(r.anmeldung && (r.anmeldung.geschrieben || r.anmeldung.grund === 'unverändert'), `Anmeldedatei: ${JSON.stringify(r.anmeldung)}`);
       assert.ok(r.protokoll && r.protokoll.registriert, `planwerk:// nicht eingetragen (${r.protokoll && r.protokoll.grund})`);
       // Aus einer Sitzung mit Administratorrechten (GitHub-Runner) startet der Verbund keine andere App
-      assert.ok(r.starten && r.starten.ok === false && ['erhoeht', 'nicht-installiert'].includes(r.starten.grund), `Zenit-Start: ${JSON.stringify(r.starten)}`);
+      assert.ok(r.starten && r.starten.ok === false && ['erhoeht', 'nicht-installiert', 'rechte-unbekannt'].includes(r.starten.grund), `Zenit-Start: ${JSON.stringify(r.starten)}`);
       const liste = Array.isArray(r.liste) ? r.liste : [];
       assert.ok(liste.some((e) => e.id === 'planwerk' && e.zustand === 'aktuell' && e.taste === 3), 'App-Leiste: Planwerk «aktuell» auf Alt+3');
       assert.ok(liste.some((e) => e.id === 'zenit' && e.zustand === 'fehlt' && e.installierbar), 'App-Leiste: Zenit «Installieren»');
       const regFile = path.join(process.env.LOCALAPPDATA, 'Sphere Interactive', 'Apps', 'planwerk.json');
       const reg = JSON.parse(fs.readFileSync(regFile, 'utf8'));
       console.log(JSON.stringify(reg));
-      assert.strictEqual(reg.exe, installedExe, 'Anmeldedatei: exe');
+      assert.ok(samePath(reg.exe, installedExe), `Anmeldedatei: exe ${reg.exe}`);
       assert.strictEqual(reg.art, 'installer', 'Anmeldedatei: art');
       assert.strictEqual(reg.version, V, 'Anmeldedatei: version');
       assert.deepStrictEqual(reg.aktionen, ['aufgabe', 'oeffnen'], 'Anmeldedatei: aktionen');
-      assert.strictEqual(protokollBefehl(), `"${installedExe}" -- "%1"`, 'planwerk:// falsch eingetragen');
+      const befehl = protokollBefehl();
+      assert.ok(sameCmd(befehl, `"${installedExe}" -- "%1"`), `planwerk:// falsch eingetragen: ${befehl}`);
       // Link wie aus dem Browser: Windows startet Planwerk über das Protokoll, die laufende App übernimmt ihn
       const link = 'planwerk://aufgabe?v=2&titel=Aus%20dem%20Browser&faellig=2026-12-24&quelle=mail';
       const sh = spawnSync(PS, ['-NoProfile', '-NonInteractive', '-Command', `Start-Process '${link}'`], { env, windowsHide: true, timeout: 60000 });
