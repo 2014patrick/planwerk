@@ -65,7 +65,7 @@ export default function NotesView() {
       <div className="note-list">
         <div className="note-list-head drag">
           <h2>
-            {trash ? <Trash2 size={18} color="var(--muted)" /> : notebook ? <NotebookText size={18} color={COLORS[notebook.color]} /> : <BookOpen size={18} color="var(--gold)" />}
+            {trash ? <Trash2 size={18} color="var(--muted)" /> : notebook ? <NotebookText size={18} color={COLORS[notebook.color]} /> : <BookOpen size={18} color="var(--gold-text)" />}
             {renaming !== null ? (
               <input className="input" style={{ height: 30 }} autoFocus value={renaming} onChange={(e) => setRenaming(e.target.value)}
                 onBlur={async () => { if (renaming.trim() && notebook) await op({ type: 'notebook.update', notebookId: notebook.id, patch: { title: renaming.trim() } }).catch(() => {}); setRenaming(null); }}
@@ -91,7 +91,7 @@ export default function NotesView() {
         <div className="note-items">
           {notes.map((n) => (
             <div key={n.id} className={cls('note-item', selected && selected.id === n.id && 'active')} onClick={() => setRoute({ ...route, noteId: n.id, focus: false })}>
-              <h4>{n.pinned && <Pin size={13} color="var(--gold)" />}{n.title || 'Ohne Titel'}</h4>
+              <h4>{n.pinned && <Pin size={13} color="var(--gold-text)" />}{n.title || 'Ohne Titel'}</h4>
               <p>{n.text || 'Leere Notiz'}</p>
               <div className="note-foot">
                 <span>{relTime(n.updatedAt)}</span>

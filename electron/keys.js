@@ -8,120 +8,53 @@
  *   key-recovery.json  – mit dem Wiederherstellungsschlüssel (160 Bit, scrypt)
  * Geht Windows verloren, öffnet der Wiederherstellungsschlüssel die Daten und
  * alle automatischen Sicherungen auf jedem PC wieder.
+ *
+ * Die Umsetzung kommt aus dem gemeinsamen Tresor-Kern (vendor/sphere-core/electron/vault,
+ * Format «planwerk»): gleiche Schlüssel (8 Gruppen à 4, Crockford-Base32 ohne I, L, O, U),
+ * gleiche Hülle (scrypt logN 16, AES-256-GCM, AAD «planwerk:recovery-v1») – Dateien aus
+ * Planwerk 1.1/1.2 bleiben gültig und umgekehrt. Einpacken und Öffnen laufen asynchron
+ * (scrypt blockiert den Hauptprozess nicht mehr).
  */
-const crypto = require('crypto');
+const V = require('../vendor/sphere-core/electron/vault/index.cjs');
 
-// Crockford-Base32 ohne I, L, O, U – gut lesbar und abtippbar.
-const ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
-const CODE_BYTES = 20; // 160 Bit → 32 Zeichen → 8 Gruppen à 4
-const KDF = { logN: 16, r: 8, p: 1 };
+const SCHEME = 'planwerk';
 
-function base32(buf) {
-  let bits = 0;
-  let value = 0;
-  let out = '';
-  for (const b of buf) {
-    value = (value << 8) | b;
-    bits += 8;
-    while (bits >= 5) {
-      out += ALPHABET[(value >>> (bits - 5)) & 31];
-      bits -= 5;
-    }
-  }
-  if (bits > 0) out += ALPHABET[(value << (5 - bits)) & 31];
-  return out;
-}
-
-function unbase32(str) {
-  let bits = 0;
-  let value = 0;
-  const out = [];
-  for (const ch of str) {
-    const i = ALPHABET.indexOf(ch);
-    if (i < 0) throw new Error('ungültiges Zeichen');
-    value = (value << 5) | i;
-    bits += 5;
-    if (bits >= 8) {
-      out.push((value >>> (bits - 8)) & 255);
-      bits -= 8;
-    }
-  }
-  return Buffer.from(out);
-}
-
-const groups = (s) => s.match(/.{1,4}/g);
-
-/** Neuer Wiederherstellungsschlüssel, z. B. «7K3M-Q9XA-…» (8 Gruppen). */
+/** Neuer Wiederherstellungsschlüssel, z. B. «7K3M-Q9XA-…» (8 Gruppen à 4) und seine 20 Bytes. */
 function newRecoveryCode() {
-  const bytes = crypto.randomBytes(CODE_BYTES);
-  return { bytes, code: groups(base32(bytes)).join('-') };
+  const code = V.generateRecoveryCode(SCHEME);
+  return { code, bytes: V.recoverySecret(code, SCHEME) };
 }
 
-/** Eingabe tolerant lesen: Leerzeichen/Bindestriche egal, O→0, I/L→1. */
+/** Eingabe tolerant lesen: Leer- und Trennzeichen egal, O→0, I/L→1. Wirft bei ungültigem Aufbau. */
 function normalizeCode(input) {
-  const s = String(input || '').toUpperCase().replace(/[\s\-_.]/g, '').replace(/O/g, '0').replace(/[IL]/g, '1');
-  if (s.length !== 32 || /[^0-9A-Z]/.test(s) || s.includes('U')) throw new Error('Der Wiederherstellungsschlüssel hat 32 Zeichen (8 Gruppen à 4).');
-  const bytes = unbase32(s);
-  if (bytes.length !== CODE_BYTES) throw new Error('Wiederherstellungsschlüssel ungültig');
+  const bytes = V.recoverySecret(input, SCHEME);
+  if (!bytes) throw new V.VaultError('BAD_RECOVERY', V.RECOVERY_FORMAT_HINT[SCHEME]);
   return bytes;
 }
 
-/** Gruppe n (0–7) eines Codes in normalisierter Form – für die Kontrollabfrage. */
+/** Gruppe n (0–7) eines Codes in bereinigter Form – für die Kontrollabfrage. */
 function codeGroup(code, n) {
-  const s = String(code).replace(/-/g, '');
-  return s.slice(n * 4, n * 4 + 4);
-}
-function normalizeGroup(input) {
-  return String(input || '').toUpperCase().replace(/[\s-]/g, '').replace(/O/g, '0').replace(/[IL]/g, '1');
+  return V.recoveryGroup(code, n, SCHEME);
 }
 
-function deriveKek(codeBytes, salt, kdf = KDF) {
-  return crypto.scryptSync(codeBytes, salt, 32, { N: 2 ** kdf.logN, r: kdf.r, p: kdf.p, maxmem: 256 * 1024 * 1024 });
+/** Stimmt die eingegebene Gruppe n mit dem Code überein? (tolerant wie beim Entsperren) */
+function groupMatches(code, n, input) {
+  return V.checkRecoveryGroups(code, [{ pos: n, value: input }], SCHEME);
 }
 
-const AAD = Buffer.from('planwerk:recovery-v1');
-
-/** Packt den Datenschlüssel mit dem Wiederherstellungsschlüssel ein. */
-function wrapKey(dataKey, codeBytes) {
-  const salt = crypto.randomBytes(16);
-  const kek = deriveKek(codeBytes, salt);
-  const iv = crypto.randomBytes(12);
-  const c = crypto.createCipheriv('aes-256-gcm', kek, iv);
-  c.setAAD(AAD);
-  const wrapped = Buffer.concat([c.update(dataKey), c.final()]);
-  return {
-    v: 1,
-    kdf: 'scrypt', ...KDF,
-    salt: salt.toString('base64'),
-    iv: iv.toString('base64'),
-    tag: c.getAuthTag().toString('base64'),
-    wrapped: wrapped.toString('base64'),
-    keyId: keyId(dataKey),
-    createdAt: Date.now(),
-  };
+/** Packt den Datenschlüssel mit dem Wiederherstellungsschlüssel ein (Code als Text oder die 20 Bytes). */
+function wrapKey(dataKey, code) {
+  return V.planwerkWrapRecovery(dataKey, code);
 }
 
-/** Öffnet den Datenschlüssel – wirft bei falschem Code. */
-function unwrapKey(wrap, codeInput) {
-  if (!wrap || wrap.v !== 1 || wrap.kdf !== 'scrypt') throw new Error('Unbekanntes Schlüsselformat');
-  if (!(wrap.logN >= 14 && wrap.logN <= 20) || wrap.r !== 8 || wrap.p !== 1) throw new Error('Unbekanntes Schlüsselformat');
-  const codeBytes = Buffer.isBuffer(codeInput) ? codeInput : normalizeCode(codeInput);
-  const kek = deriveKek(codeBytes, Buffer.from(wrap.salt, 'base64'), wrap);
-  const d = crypto.createDecipheriv('aes-256-gcm', kek, Buffer.from(wrap.iv, 'base64'));
-  d.setAAD(AAD);
-  d.setAuthTag(Buffer.from(wrap.tag, 'base64'));
-  try {
-    const key = Buffer.concat([d.update(Buffer.from(wrap.wrapped, 'base64')), d.final()]);
-    if (key.length !== 32) throw new Error('x');
-    return key;
-  } catch {
-    throw new Error('Der Wiederherstellungsschlüssel passt nicht zu diesen Daten.');
-  }
+/** Öffnet den Datenschlüssel – wirft bei falschem Code («passt nicht zu diesen Daten»). */
+function unwrapKey(wrap, code) {
+  return V.planwerkUnwrapRecovery(wrap, code);
 }
 
 /** Kurze, nicht geheime Kennung eines Datenschlüssels (zum Zuordnen von Sicherungen). */
 function keyId(dataKey) {
-  return crypto.createHmac('sha256', dataKey).update('planwerk-key-id').digest('base64url').slice(0, 12);
+  return V.planwerkKeyId(dataKey);
 }
 
-module.exports = { newRecoveryCode, normalizeCode, codeGroup, normalizeGroup, wrapKey, unwrapKey, keyId };
+module.exports = { newRecoveryCode, normalizeCode, codeGroup, groupMatches, wrapKey, unwrapKey, keyId };

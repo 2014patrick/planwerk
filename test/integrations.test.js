@@ -5,7 +5,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
-const { Integrations, buildIcs, buildOrbitFeed, linkCode, seal, open, parseAppUrl } = require('../electron/integrations');
+const { Integrations, buildIcs, buildOrbitFeed, zenitFeed, linkCode, seal, open } = require('../electron/integrations');
+const vb = require('../vendor/sphere-core/electron/suite/index.cjs');
 const { Workspace, createWorkspaceData, repairWorkspace } = require('../electron/model');
 
 function sample() {
@@ -31,7 +32,16 @@ test('Fälligkeiten als iCalendar für Zenit', () => {
   assert.match(ics, /DTSTART:\d{8}T\d{6}Z\r\nDURATION:PT30M/);
   assert.ok(!/SUMMARY:Erledigt/.test(ics), 'erledigte nicht');
   assert.match(ics, /Projekt: EFH Müller\\; Oensingen/);
-  assert.match(ics, new RegExp(`URL:planwerk://oeffnen\\?projekt=${pid}`));
+  // Rückverweis als harmloser Link v2 – Zenit prüft ihn mit dem Verbund und öffnet die Aufgabe in Planwerk
+  const urls = ics.replace(/\r\n /g, '').split('\r\n').filter((l) => l.startsWith('URL:')).map((l) => l.slice(4));
+  assert.strictEqual(urls.length, count);
+  for (const u of urls) {
+    assert.match(u, /^planwerk:\/\/oeffnen\?v=2&aufgabe=[A-Za-z0-9_-]+&projekt=[A-Za-z0-9_-]+$/);
+    const a = vb.linkLesen(u, { app: 'planwerk' });
+    assert.strictEqual(a.harmlos, true);
+    assert.ok(ws.data.projects[a.werte.projekt].tasks[a.werte.aufgabe], 'Link zeigt auf eine echte Aufgabe');
+  }
+  assert.ok(urls.some((u) => u.endsWith(`&projekt=${pid}`)));
   for (const line of ics.split('\r\n')) assert.ok(Buffer.byteLength(line) <= 75, `Zeile zu lang: ${line}`);
   const mine = buildIcs(ws.data, { onlyMine: true });
   assert.strictEqual(mine.count, count - 1, 'Aufgabe von Max fehlt bei «nur meine»');
@@ -76,13 +86,61 @@ test('Verknüpfungen schreiben Dateien und lesen Orbit-Buchungen', () => {
   assert.ok(buildOrbitFeed(ws.data).tasks.every((t) => !t.done));
 });
 
-test('planwerk://-Links öffnen nur harmlose Absichten', () => {
-  const t = parseAppUrl('planwerk://aufgabe?titel=Offerte%20K%C3%BCche&notiz=Bitte%20bis%20Freitag&quelle=mail&link=javascript:alert(1)');
-  assert.deepStrictEqual(t, { type: 'task', title: 'Offerte Küche', description: 'Bitte bis Freitag', source: 'mail', link: '' });
-  assert.deepStrictEqual(parseAppUrl('planwerk://oeffnen?projekt=p_abc&aufgabe=t_123'), { type: 'open-task', taskId: 't_123', projectId: 'p_abc' });
-  assert.strictEqual(parseAppUrl('planwerk://oeffnen?aufgabe=../../x'), null);
-  assert.strictEqual(parseAppUrl('planwerk://aufgabe?titel='), null);
-  assert.strictEqual(parseAppUrl('https://evil.example'), null);
-  assert.strictEqual(parseAppUrl('planwerk://192.168.1.20:47800/?fp=abc&code=xyz').type, 'connect');
-  assert.strictEqual(parseAppUrl('planwerk://loeschen?alles=1'), null);
+test('Kanal Planwerk → Zenit: Format wie im Verbund (sphere-link v1), lesbar mit dem Kern und dem Code', () => {
+  const { ws } = sample();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pw-zenit-'));
+  let settings = {};
+  const integ = new Integrations({ getSettings: () => settings, saveSettings: (x) => { settings = x; }, getData: () => ws.data, dir });
+  integ.enable('zenit');
+  // Zenit liest mit dem eingefügten Code (codeLesen) und kanalLesen – genau wie in docs/verbund.md beschrieben
+  const { schluessel, ziel } = vb.codeLesen(` ${integ.code('zenit').toLowerCase().replace(/-/g, ' - ')} `, { ziel: 'zenit' });
+  assert.strictEqual(ziel, 'zenit');
+  const r = vb.kanalLesen({ ordner: dir, von: 'planwerk', an: 'zenit', schluessel });
+  assert.strictEqual(r.ok, true, r.meldung);
+  const inhalt = r.inhalt;
+  assert.deepStrictEqual(Object.keys(inhalt).sort(), ['at', 'calendar', 'from', 'ics', 'to', 'v']);
+  assert.strictEqual(inhalt.v, 1);
+  assert.strictEqual(inhalt.from, 'planwerk');
+  assert.strictEqual(inhalt.to, 'zenit');
+  assert.deepStrictEqual(inhalt.calendar, { name: 'Planwerk', color: '#e8a530' });
+  assert.ok(!Number.isNaN(Date.parse(inhalt.at)));
+  assert.match(inhalt.ics, /^BEGIN:VCALENDAR\r\n[\s\S]*X-WR-CALNAME:Planwerk[\s\S]*END:VCALENDAR\r\n$/);
+  // Datei byte-genau im Format sphere-link v1 («SLNK» 0x01, AAD sphere-link:v1:planwerk:zenit)
+  const raw = fs.readFileSync(path.join(dir, 'planwerk-zenit.slk'));
+  assert.ok(raw.subarray(0, 5).equals(Buffer.from([0x53, 0x4c, 0x4e, 0x4b, 0x01])));
+  assert.throws(() => vb.oeffnen(schluessel, 'planwerk', 'orbit', raw), 'Richtung/Empfänger gehören zur Verschlüsselung');
+  assert.deepStrictEqual(Object.keys(zenitFeed('X')).sort(), Object.keys(inhalt).sort());
+  // Rückmeldung von Zenit: { v: 1, at, version } → Planwerk zeigt «gelesen»
+  vb.kanalSchreiben({ ordner: dir, von: 'zenit', an: 'planwerk', schluessel, inhalt: { v: 1, at: new Date().toISOString(), version: '1.6.0' } });
+  integ.readReplies();
+  assert.strictEqual(integ.status().zenit.reply.version, '1.6.0');
+  // Falscher Schlüssel / fremde Daten werden ignoriert
+  vb.kanalSchreiben({ ordner: dir, von: 'zenit', an: 'planwerk', schluessel: crypto.randomBytes(32), inhalt: { v: 1, at: 'x', version: '9' } });
+  integ.readReplies();
+  assert.strictEqual(integ.status().zenit.reply, null);
+  integ.close();
+});
+
+test('Verknüpfungsdateien bleiben byte-gleich zu Planwerk 1.2 (Kern = bisherige Funktionen)', () => {
+  const key = crypto.randomBytes(32);
+  // so hat Planwerk bis 1.2 versiegelt (electron/integrations.js, v1.2.0)
+  const alt = (k, from, to, obj) => {
+    const iv = crypto.randomBytes(12);
+    const c = crypto.createCipheriv('aes-256-gcm', k, iv);
+    c.setAAD(Buffer.from(`sphere-link:v1:${from}:${to}`));
+    const ct = Buffer.concat([c.update(Buffer.from(JSON.stringify(obj), 'utf8')), c.final()]);
+    return Buffer.concat([Buffer.from('SLNK'), Buffer.from([1]), iv, c.getAuthTag(), ct]);
+  };
+  assert.deepStrictEqual(open(key, 'orbit', 'planwerk', alt(key, 'orbit', 'planwerk', { a: 'ä' })), { a: 'ä' });
+  const neu = seal(key, 'planwerk', 'zenit', { b: 1 });
+  const d = crypto.createDecipheriv('aes-256-gcm', key, neu.subarray(5, 17));
+  d.setAAD(Buffer.from('sphere-link:v1:planwerk:zenit'));
+  d.setAuthTag(neu.subarray(17, 33));
+  assert.deepStrictEqual(JSON.parse(Buffer.concat([d.update(neu.subarray(33)), d.final()]).toString()), { b: 1 });
+  // Code wie bis 1.2: «SL1-ZENIT-» + Crockford-Base32 des Schlüssels in Vierergruppen
+  const ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+  let bits = 0; let value = 0; let b32 = '';
+  for (const b of key) { value = (value << 8) | b; bits += 8; while (bits >= 5) { b32 += ALPHABET[(value >>> (bits - 5)) & 31]; bits -= 5; } }
+  if (bits > 0) b32 += ALPHABET[(value << (5 - bits)) & 31];
+  assert.strictEqual(linkCode('zenit', key), `SL1-ZENIT-${b32.match(/.{1,4}/g).join('-')}`);
 });

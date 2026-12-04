@@ -92,6 +92,9 @@ contextBridge.exposeInMainWorld('planwerk', {
     install: () => call('update:install'),
     dismissResult: () => call('update:dismissResult'),
   },
+  verbund: {
+    termin: (wsId, projectId, taskId) => call('verbund:termin', wsId, projectId, taskId),
+  },
   openExternal: (url) => call('shell:open', url),
   on: (channel, cb) => {
     if (!EVENTS.has(channel)) throw new Error('Unbekanntes Ereignis');
@@ -99,4 +102,12 @@ contextBridge.exposeInMainWorld('planwerk', {
     ipcRenderer.on(channel, listener);
     return () => ipcRenderer.removeListener(channel, listener);
   },
+});
+
+// App-Leiste der Sphere-Apps (gemeinsamer Kern): nur diese drei Kanäle, nur Katalog-IDs, keine Pfade.
+// Rückfragen («an diesem Ort starten?») zeigt der Hauptprozess.
+contextBridge.exposeInMainWorld('sphereVerbund', {
+  liste: () => ipcRenderer.invoke('sphere-verbund:liste'),
+  starten: (id) => ipcRenderer.invoke('sphere-verbund:starten', String(id)),
+  installieren: (id) => ipcRenderer.invoke('sphere-verbund:installieren', String(id)),
 });

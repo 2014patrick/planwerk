@@ -30,7 +30,7 @@ export function AppProvider({ children }) {
   const toast = useCallback((text, kind = 'info', opts = {}) => {
     const id = Math.random().toString(36).slice(2);
     setToasts((t) => [...t.slice(-3), { id, text, kind, action: opts.action || null }]);
-    const ms = opts.duration || (opts.action ? 8000 : kind === 'error' ? 6000 : 3200);
+    const ms = opts.duration || (opts.action ? 8000 : kind === 'error' || kind === 'warn' ? 6000 : 3200);
     setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), ms);
     return id;
   }, []);
@@ -55,8 +55,12 @@ export function AppProvider({ children }) {
     for (const it of list) {
       if (it.type === 'quick-add') setQuickAdd({});
       if (it.type === 'task') {
+        // Vorschlag aus einem Link (z. B. «Aufgabe in Planwerk» in Mail): nur vorausfüllen – angelegt wird erst mit «Hinzufügen»
         setActiveWsState('local');
-        setQuickAdd({ title: it.title, description: [it.description, it.link].filter(Boolean).join('\n\n'), source: it.source, wsId: 'local' });
+        setQuickAdd({
+          title: it.title, description: [it.description, it.link].filter(Boolean).join('\n\n'), due: it.due || null,
+          source: it.source, hint: it.hint || '', fromLink: true, wsId: 'local',
+        });
       }
       if (it.type === 'connect') { setConnectCode(it.code); setRouteState({ type: 'settings', tab: 'connect' }); }
       if (it.type === 'open-task') { setActiveWsState('local'); setOpenTask({ projectId: it.projectId, taskId: it.taskId }); }

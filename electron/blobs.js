@@ -10,13 +10,15 @@
  * Arbeitsbereichs: gleiche Dateien werden nur einmal gespeichert, und ohne den
  * Schlüssel verrät der Dateiname nichts über den Inhalt.
  * Dateien sind unveränderlich – Änderungen erzeugen eine neue ID.
+ *
+ * Ver- und Entschlüsseln kommen aus dem gemeinsamen Tresor-Kern (Format «PLWB», byte-gleich
+ * wie bis Planwerk 1.2). Jede neue Datei wird nach dem Schreiben zurückgelesen und geprüft.
  */
 const fs = require('fs');
 const path = require('path');
-const crypto = require('crypto');
+const V = require('../vendor/sphere-core/electron/vault/index.cjs');
 const { writeAtomic } = require('./secure-file');
 
-const MAGIC = Buffer.from('PLWB');
 const ID_RE = /^[A-Za-z0-9_-]{20,64}$/;
 const MAX_BLOB = 100 * 1024 * 1024;
 
@@ -30,14 +32,14 @@ class BlobStore {
   constructor({ dir, key, salt = null }) {
     this.dir = dir;
     this.key = key;
-    this.salt = salt ? Buffer.from(salt, 'base64') : null;
+    this.salt = salt || null;
   }
 
   static validId(id) { return typeof id === 'string' && ID_RE.test(id); }
 
   idFor(buf) {
     if (!this.salt) throw new Error('Keine ID-Berechnung für Zwischenspeicher');
-    return crypto.createHmac('sha256', this.salt).update(buf).digest('base64url').slice(0, 32);
+    return V.planwerkBlobId(this.salt, buf);
   }
 
   file(id) {
@@ -56,29 +58,25 @@ class BlobStore {
     const blobId = id || this.idFor(buf);
     const target = this.file(blobId);
     if (fs.existsSync(target)) return blobId;
-    const m = Buffer.from(String(mime || 'application/octet-stream').slice(0, 120), 'utf8');
-    const iv = crypto.randomBytes(12);
-    const c = crypto.createCipheriv('aes-256-gcm', this.key, iv);
-    c.setAAD(Buffer.from('planwerk:blob:' + blobId));
-    const ct = Buffer.concat([c.update(Buffer.from([m.length])), c.update(m), c.update(buf), c.final()]);
-    writeAtomic(target, Buffer.concat([MAGIC, Buffer.from([1]), iv, c.getAuthTag(), ct]));
+    const sealed = V.planwerkBlobSeal(buf, safeMime(mime), this.key, blobId);
+    writeAtomic(target, sealed, (b) => {
+      const back = V.planwerkBlobOpen(b, this.key, blobId);
+      if (!back.data.equals(buf)) throw new Error('Inhalt weicht ab');
+    });
     return blobId;
   }
 
   /** Liest und entschlüsselt – prüft zusätzlich, dass der Inhalt zur ID passt. */
   get(id) {
     const raw = fs.readFileSync(this.file(id));
-    if (raw.length < 33 || !raw.subarray(0, 4).equals(MAGIC) || raw[4] !== 1) throw new Error('Datei ist beschädigt');
-    const d = crypto.createDecipheriv('aes-256-gcm', this.key, raw.subarray(5, 17));
-    d.setAAD(Buffer.from('planwerk:blob:' + id));
-    d.setAuthTag(raw.subarray(17, 33));
-    let plain;
-    try { plain = Buffer.concat([d.update(raw.subarray(33)), d.final()]); } catch { throw new Error('Datei ist beschädigt oder gehört nicht zu diesen Daten'); }
-    const ml = plain[0];
-    const mime = plain.subarray(1, 1 + ml).toString('utf8');
-    const data = plain.subarray(1 + ml);
-    if (this.salt && this.idFor(data) !== id) throw new Error('Datei ist beschädigt');
-    return { data, mime };
+    let out;
+    try {
+      out = V.planwerkBlobOpen(raw, this.key, id);
+    } catch (e) {
+      throw new Error(e && e.reason === 'auth' ? 'Datei ist beschädigt oder gehört nicht zu diesen Daten' : 'Datei ist beschädigt');
+    }
+    if (this.salt && this.idFor(out.data) !== id) throw new Error('Datei ist beschädigt');
+    return { data: out.data, mime: out.mime };
   }
 
   size(id) {
@@ -106,6 +104,15 @@ class BlobStore {
     for (const id of this.list()) n += this.size(id);
     return n;
   }
+}
+
+/**
+ * MIME-Typ für den Dateikopf: höchstens 120 Zeichen und 255 Bytes (das Längenfeld hat ein Byte),
+ * sonst «application/octet-stream». Planwerk prüft MIME-Typen schon vorher (nur ASCII).
+ */
+function safeMime(mime) {
+  const m = String(mime || 'application/octet-stream').slice(0, 120);
+  return Buffer.byteLength(m, 'utf8') <= 255 ? m : 'application/octet-stream';
 }
 
 module.exports = { BlobStore, MAX_BLOB };

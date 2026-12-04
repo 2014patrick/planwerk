@@ -12,12 +12,27 @@ export const BACKGROUNDS = {
   sphere: 'Sphäre', gold: 'Gold', nacht: 'Nacht', ozean: 'Ozean', wald: 'Wald',
   glut: 'Glut', violett: 'Violett', graphit: 'Graphit', rose: 'Rosé', eis: 'Eis',
 };
+// Prioritätsfarben je Thema (styles.css: --prio-1…3), als Text mindestens 4.5:1
 export const PRIORITY = {
-  1: { label: 'Priorität 1', short: 'P1', color: '#e5484d' },
-  2: { label: 'Priorität 2', short: 'P2', color: '#f2a516' },
-  3: { label: 'Priorität 3', short: 'P3', color: '#3e7bfa' },
+  1: { label: 'Priorität 1', short: 'P1', color: 'var(--prio-1)' },
+  2: { label: 'Priorität 2', short: 'P2', color: 'var(--prio-2)' },
+  3: { label: 'Priorität 3', short: 'P3', color: 'var(--prio-3)' },
   4: { label: 'Priorität 4', short: 'P4', color: 'var(--muted)' },
 };
+
+// Schrift auf einer Farbfläche (Avatar, Label): Weiss oder fast Schwarz – je nachdem, was besser lesbar ist
+const INK_DARK = '#120d07';
+function luminance(hex) {
+  const v = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2];
+}
+export function inkOn(color) {
+  if (!/^#[0-9a-f]{6}$/i.test(color || '')) return '#fff';
+  const l = luminance(color);
+  const white = 1.05 / (l + 0.05);
+  const dark = (l + 0.05) / (luminance(INK_DARK) + 0.05);
+  return white >= dark ? '#fff' : INK_DARK;
+}
 export const REPEAT_LABELS = {
   daily: 'Täglich', weekdays: 'Werktags', weekly: 'Wöchentlich', monthly: 'Monatlich', yearly: 'Jährlich',
 };

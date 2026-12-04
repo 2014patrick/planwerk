@@ -6,6 +6,7 @@ import {
 import { useApp } from '../store.jsx';
 import { Popover, MenuItem, Avatar, Modal, Swatches, usePop } from './ui.jsx';
 import { COLORS, BACKGROUNDS, ROLE_LABELS, iterTasks, sortedProjects, inboxOf, todayStr, cls } from '../util.js';
+import AppLeisteKnopf from './AppLeiste.jsx';
 
 const STATUS_TEXT = { online: 'Verbunden', connecting: 'Verbinde…', offline: 'Getrennt', error: 'Fehler' };
 
@@ -28,7 +29,7 @@ export default function Sidebar() {
     return { today: t + o, overdue: o, inbox };
   }, [view]);
 
-  if (!view) return <aside className="sidebar"><div className="sb-top drag"><Brand /></div></aside>;
+  if (!view) return <aside className="sidebar"><div className="sb-top drag"><AppLeisteKnopf /><Brand /></div></aside>;
   const projects = sortedProjects(view).filter((p) => !p.archived);
   const archivedCount = sortedProjects(view).filter((p) => p.archived).length;
   const inbox = inboxOf(view);
@@ -41,10 +42,10 @@ export default function Sidebar() {
 
   return (
     <aside className="sidebar">
-      <div className="sb-top drag"><Brand /></div>
+      <div className="sb-top drag"><AppLeisteKnopf /><Brand /></div>
 
       <button className="ws-switch no-drag" onClick={wsPop.open}>
-        {isLocal ? <Laptop size={18} color="var(--gold)" /> : <Server size={18} color="var(--gold)" />}
+        {isLocal ? <Laptop size={18} color="var(--gold-text)" /> : <Server size={18} color="var(--gold-text)" />}
         <span className="ws-name">
           <b>{view.workspace.name}</b>
           <small>{isLocal ? 'Dieses Gerät' : `${wsMeta && wsMeta.hostName ? wsMeta.hostName + ' · ' : ''}${STATUS_TEXT[wsMeta ? wsMeta.status : 'offline']}`}</small>
@@ -109,7 +110,7 @@ export default function Sidebar() {
               extra={(
                 <>
                   {isLocal && p.access.mode !== 'private' && <Users size={13} color="var(--muted)" title="Freigegeben" />}
-                  {p.favorite && <Star size={13} fill="var(--gold)" color="var(--gold)" />}
+                  {p.favorite && <Star size={13} fill="var(--gold)" color="var(--gold-text)" />}
                 </>
               )}
             />

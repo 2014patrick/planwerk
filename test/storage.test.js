@@ -16,16 +16,16 @@ const { Y, docToYDoc, FIELD } = require('../electron/ydoc');
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'pw-st-'));
 const KEY = crypto.randomBytes(32);
 
-function open(dir, key = KEY) {
+async function open(dir, key = KEY) {
   const st = new WorkspaceStorage({ dir, key });
-  const { data } = st.load(() => createWorkspaceData('Patrick'));
+  const { data } = await st.load(() => createWorkspaceData('Patrick'));
   const ws = new Workspace(repairWorkspace(data), { onChange: (aff) => st.markAffected(aff) });
   return { st, ws };
 }
 
 test('Aufgeteilter Speicher: nur geänderte Dateien werden geschrieben', async () => {
   const dir = tmp();
-  const { st, ws } = open(dir);
+  const { st, ws } = await open(dir);
   st.flush();
   assert.ok(fs.existsSync(path.join(dir, 'core.sbx')));
   const pfiles = fs.readdirSync(path.join(dir, 'p'));
@@ -38,13 +38,13 @@ test('Aufgeteilter Speicher: nur geänderte Dateien werden geschrieben', async (
   const written = st.flush();
   assert.strictEqual(written, 1, 'nur die Projektdatei');
   assert.ok(fs.readFileSync(otherFile).equals(before), 'anderes Projekt unverändert');
-  const again = open(dir);
+  const again = await open(dir);
   assert.ok(Object.values(again.ws.data.projects[proj.id].tasks).some((t) => t.title === 'Neu'));
 });
 
-test('Journal: abgebrochenes Speichern wird beim Start nachgeholt', () => {
+test('Journal: abgebrochenes Speichern wird beim Start nachgeholt', async () => {
   const dir = tmp();
-  const { st, ws } = open(dir);
+  const { st, ws } = await open(dir);
   const a = Object.values(ws.data.projects).find((p) => !p.inbox);
   const b = Object.values(ws.data.projects).find((p) => p.inbox);
   const tid = a.sections[0].taskIds[0];
@@ -55,13 +55,13 @@ test('Journal: abgebrochenes Speichern wird beim Start nachgeholt', () => {
   writeAtomic(path.join(dir, 'p', `${a.id}.sbx`), encryptJson(entries[0].v, KEY, entries[0].k));
   st.dirty.clear();
   clearTimeout(st.timer); st.timer = null;
-  const again = open(dir);
+  const again = await open(dir);
   assert.ok(!again.ws.data.projects[a.id].tasks[tid], 'aus Quelle entfernt');
   assert.ok(again.ws.data.projects[b.id].tasks[tid], 'im Ziel vorhanden – nichts verloren');
   assert.ok(!fs.existsSync(path.join(dir, 'journal.sbx')));
 });
 
-test('Alte Datenablage (1.0.x) wird übernommen und Bilder ausgelagert', () => {
+test('Alte Datenablage (1.0.x) wird übernommen und Bilder ausgelagert', async () => {
   const dir = tmp();
   const data = createWorkspaceData('Patrick');
   const nb = Object.keys(data.notebooks)[0];
@@ -75,7 +75,7 @@ test('Alte Datenablage (1.0.x) wird übernommen und Bilder ausgelagert', () => {
   writeAtomic(path.join(dir, 'workspace.sbx'), encryptJson(data, KEY, 'workspace'));
   const st = new WorkspaceStorage({ dir, key: KEY });
   let blobs;
-  const { data: loaded, legacy } = st.load(() => { throw new Error('nicht neu'); }, (d) => {
+  const { data: loaded, legacy } = await st.load(() => { throw new Error('nicht neu'); }, (d) => {
     repairWorkspace(d);
     blobs = new BlobStore({ dir: path.join(dir, 'blobs'), key: KEY, salt: d.blobSalt });
     for (const n of Object.values(d.notes)) {
@@ -93,12 +93,12 @@ test('Alte Datenablage (1.0.x) wird übernommen und Bilder ausgelagert', () => {
   const img = loaded.notes.n_alt.doc.content[1];
   assert.ok(img.attrs.blob && !img.attrs.src);
   assert.ok(blobs.get(img.attrs.blob).data.equals(png));
-  assert.ok(open(dir).ws.data.notes.n_alt, 'beim nächsten Start aus den neuen Dateien');
+  assert.ok((await open(dir)).ws.data.notes.n_alt, 'beim nächsten Start aus den neuen Dateien');
 });
 
-test('Beschädigte Projektdatei wird aus der Sicherung wiederhergestellt', () => {
+test('Beschädigte Projektdatei wird aus der Sicherung wiederhergestellt', async () => {
   const dir = tmp();
-  const { st, ws } = open(dir);
+  const { st, ws } = await open(dir);
   const p = Object.values(ws.data.projects).find((x) => !x.inbox);
   st.backupDaily(true);
   const file = path.join(dir, 'p', `${p.id}.sbx`);
@@ -106,37 +106,45 @@ test('Beschädigte Projektdatei wird aus der Sicherung wiederhergestellt', () =>
   buf[buf.length - 3] ^= 0xff;
   fs.writeFileSync(file, buf);
   const st2 = new WorkspaceStorage({ dir, key: KEY });
-  const { data } = st2.load(() => { throw new Error('x'); });
+  const { data } = await st2.load(() => { throw new Error('x'); });
   assert.strictEqual(data.projects[p.id].title, p.title);
   assert.match(st2.warnings.join(' '), /wiederhergestellt/);
   assert.ok(fs.readdirSync(path.join(dir, 'beschaedigt')).length === 1);
 });
 
-test('Falscher Schlüssel wird erkannt (Wiederherstellungs-Modus)', () => {
+test('Falscher Schlüssel wird erkannt (Wiederherstellungs-Modus)', async () => {
   const dir = tmp();
-  open(dir).st.flush();
+  (await open(dir)).st.flush();
   const st = new WorkspaceStorage({ dir, key: crypto.randomBytes(32) });
-  assert.throws(() => st.load(() => ({})), (e) => e.code === 'KEY');
+  await assert.rejects(() => st.load(() => ({})), (e) => e.code === 'KEY');
 });
 
-test('Wiederherstellungsschlüssel öffnet Sicherung und Datenordner', () => {
+test('Wiederherstellungsschlüssel öffnet Sicherung und Datenordner', async () => {
   const { code, bytes } = keys.newRecoveryCode();
   assert.match(code, /^([0-9A-Z]{4}-){7}[0-9A-Z]{4}$/);
   assert.ok(keys.normalizeCode(code.toLowerCase().replace(/-/g, ' ')).equals(bytes), 'tolerant bei Eingabe');
-  const wrap = keys.wrapKey(KEY, bytes);
-  assert.ok(keys.unwrapKey(wrap, code).equals(KEY));
-  assert.throws(() => keys.unwrapKey(wrap, keys.newRecoveryCode().code), /passt nicht/);
+  assert.ok(keys.normalizeCode(code.replace(/-/g, '\u2013')).equals(bytes), 'typografische Striche (aus Word/PDF)');
+  const wrap = await keys.wrapKey(KEY, bytes);
+  assert.ok((await keys.unwrapKey(wrap, code)).equals(KEY));
+  await assert.rejects(() => keys.unwrapKey(wrap, keys.newRecoveryCode().code), /passt nicht/);
   assert.throws(() => keys.normalizeCode('1234'), /32 Zeichen/);
+  await assert.rejects(() => keys.unwrapKey(wrap, '1234'), /32 Zeichen/);
+  // Kontrollabfrage einzelner Gruppen: tolerant bei Klein-/Leerzeichen, O→0, I/L→1
+  const g2 = keys.codeGroup(code, 2);
+  assert.ok(keys.groupMatches(code, 2, ` ${g2.toLowerCase()} `));
+  assert.ok(!keys.groupMatches(code, 2, keys.codeGroup(code, 3) === g2 ? 'ZZZZ' : keys.codeGroup(code, 3)));
 
   const dir = tmp();
   const st = new WorkspaceStorage({ dir, key: KEY, recoveryWrap: () => wrap });
-  st.load(() => createWorkspaceData('Patrick'));
+  await st.load(() => createWorkspaceData('Patrick'));
   const file = st.backupDaily(true);
+  assert.ok(file, 'Sicherung geschrieben (mit Gegenprobe)');
   // Neuer PC: nur Datei + Code
-  const { data, key } = readBundle(file, { unlock: (h) => keys.unwrapKey(h.recovery, code) });
+  const { data, key } = await readBundle(file, { unlock: (h) => keys.unwrapKey(h.recovery, code) });
   assert.ok(key.equals(KEY));
   assert.ok(Object.keys(data.projects).length >= 2);
-  assert.ok(Object.keys(readFolder(dir, keys.unwrapKey(wrap, code)).projects).length >= 2);
+  assert.ok(Object.keys(readFolder(dir, await keys.unwrapKey(wrap, code)).projects).length >= 2);
+  await assert.rejects(() => readBundle(file, { unlock: (h) => keys.unwrapKey(h.recovery, keys.newRecoveryCode().code) }), /passt nicht/);
 });
 
 test('Datei-Ablage: verschlüsselt, dedupliziert, manipulationssicher', () => {

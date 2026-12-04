@@ -10,59 +10,37 @@
  *   Rückmeldungen der anderen Apps (z. B. gebuchte Zeit):
  *     zenit-planwerk.slk, orbit-planwerk.slk
  *
- * Format: "SLNK" | 0x01 | IV(12) | TAG(16) | AES-256-GCM(JSON)
+ * Format (sphere-link v1): "SLNK" | 0x01 | IV(12) | TAG(16) | AES-256-GCM(JSON)
  *         AAD = "sphere-link:v1:<von>:<an>"
  * Der Schlüssel (256 Bit) wird einmal als Verknüpfungscode in die andere App
  * eingefügt. Ohne Code kann niemand die Dateien lesen oder fälschen.
+ * Verschlüsseln, Codes und Kanal-Dateien kommen aus dem gemeinsamen Verbund-Kern
+ * (vendor/sphere-core/electron/suite, byte-gleich wie bis Planwerk 1.2).
+ *
+ * Kanal Planwerk → Zenit (planwerk-zenit.slk, für den Planer in Zenit):
+ *   { v: 1, from: 'planwerk', to: 'zenit', at, calendar: { name: 'Planwerk', color }, ics }
+ * Jede Aufgabe trägt als URL einen harmlosen Link «planwerk://oeffnen?v=2&aufgabe=…&projekt=…» –
+ * ein Klick in Zenit öffnet die Aufgabe in Planwerk. Rückmeldung zenit-planwerk.slk: { v: 1, at, version }.
  *
  * Mail → Planwerk läuft über Links «planwerk://aufgabe?…». Planwerk öffnet
  * damit nur die Schnell-Erfassung – hinzugefügt wird erst nach Bestätigung.
  */
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
-const crypto = require('crypto');
-const { writeAtomic } = require('./secure-file');
+const vb = require('../vendor/sphere-core/electron/suite/index.cjs');
 
-const MAGIC = Buffer.from('SLNK');
-const ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
-
-function linkDir() {
-  const base = process.platform === 'win32'
-    ? (process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'))
-    : path.join(os.homedir(), '.local', 'share');
-  return path.join(base, 'Sphere Interactive', 'Verknuepfungen');
-}
-
-function b32(buf) {
-  let bits = 0; let value = 0; let out = '';
-  for (const b of buf) {
-    value = (value << 8) | b; bits += 8;
-    while (bits >= 5) { out += ALPHABET[(value >>> (bits - 5)) & 31]; bits -= 5; }
-  }
-  if (bits > 0) out += ALPHABET[(value << (5 - bits)) & 31];
-  return out;
-}
+const linkDir = () => vb.verknuepfungsOrdner();
 
 /** Verknüpfungscode zum Einfügen in die andere App, z. B. «SL1-ZENIT-ABCD-…». */
-function linkCode(target, key) {
-  return `SL1-${target.toUpperCase()}-${b32(key).match(/.{1,4}/g).join('-')}`;
-}
+const linkCode = (target, key) => vb.codeErzeugen(target, key);
+const seal = (key, from, to, obj) => vb.versiegeln(key, from, to, obj);
+const open = (key, from, to, buf) => vb.oeffnen(key, from, to, buf);
 
-function seal(key, from, to, obj) {
-  const iv = crypto.randomBytes(12);
-  const c = crypto.createCipheriv('aes-256-gcm', key, iv);
-  c.setAAD(Buffer.from(`sphere-link:v1:${from}:${to}`));
-  const ct = Buffer.concat([c.update(Buffer.from(JSON.stringify(obj), 'utf8')), c.final()]);
-  return Buffer.concat([MAGIC, Buffer.from([1]), iv, c.getAuthTag(), ct]);
-}
-
-function open(key, from, to, buf) {
-  if (buf.length < 33 || !buf.subarray(0, 4).equals(MAGIC) || buf[4] !== 1) throw new Error('Keine Verknüpfungsdatei');
-  const d = crypto.createDecipheriv('aes-256-gcm', key, buf.subarray(5, 17));
-  d.setAAD(Buffer.from(`sphere-link:v1:${from}:${to}`));
-  d.setAuthTag(buf.subarray(17, 33));
-  return JSON.parse(Buffer.concat([d.update(buf.subarray(33)), d.final()]).toString('utf8'));
+/** Harmloser Rückverweis auf eine Aufgabe (Link v2; ältere Planwerk-Versionen lesen ihn ebenfalls). */
+function taskLink(projectId, taskId) {
+  try {
+    return vb.linkBauen('planwerk', 'oeffnen', { aufgabe: taskId, projekt: projectId });
+  } catch {
+    return null; // ungültige Kennung – dann ohne Link
+  }
 }
 
 // ------------------------------------------------------------ iCalendar --
@@ -115,7 +93,8 @@ function buildIcs(data, { onlyMine = false, now = new Date() } = {}) {
       lines.push(fold(`SUMMARY:${icsEscape(prio + t.title)}`));
       const desc = [`Projekt: ${p.inbox ? 'Eingang' : p.title}`, t.description ? t.description.slice(0, 1500) : ''].filter(Boolean).join('\n');
       lines.push(fold(`DESCRIPTION:${icsEscape(desc)}`));
-      lines.push(fold(`URL:planwerk://oeffnen?projekt=${encodeURIComponent(p.id)}&aufgabe=${encodeURIComponent(t.id)}`));
+      const url = taskLink(p.id, t.id);
+      if (url) lines.push(fold(`URL:${url}`));
       const cats = (t.labels || []).map((l) => data.labels && data.labels[l] && data.labels[l].name).filter(Boolean);
       if (cats.length) lines.push(fold(`CATEGORIES:${cats.map(icsEscape).join(',')}`));
       lines.push('TRANSP:TRANSPARENT', 'END:VEVENT');
@@ -124,6 +103,11 @@ function buildIcs(data, { onlyMine = false, now = new Date() } = {}) {
   }
   lines.push('END:VCALENDAR');
   return { ics: lines.join('\r\n') + '\r\n', count };
+}
+
+/** Inhalt des Kanals Planwerk → Zenit (sphere-link v1, Format siehe oben). */
+function zenitFeed(ics, now = new Date()) {
+  return { v: 1, from: 'planwerk', to: 'zenit', at: now.toISOString(), calendar: { name: 'Planwerk', color: '#e8a530' }, ics };
 }
 
 /** Projekte und offene Aufgaben für Orbit (Zeiterfassung). */
@@ -171,14 +155,14 @@ class Integrations {
     return { zenit: { enabled: false, onlyMine: false, ...(s.zenit || {}) }, orbit: { enabled: false, ...(s.orbit || {}) }, mail: { enabled: false, ...(s.mail || {}) } };
   }
 
-  file(from, to) { return path.join(this.dir, `${from}-${to}.slk`); }
+  file(from, to) { return vb.kanalDatei(this.dir, from, to); }
 
   enable(kind, opts = {}) {
     const s = this.settings();
     if (!['zenit', 'orbit', 'mail'].includes(kind)) throw new Error('Unbekannte Verknüpfung');
     const cur = s[kind];
     const next = { ...cur, ...opts, enabled: true };
-    if (kind !== 'mail' && !next.key) { next.key = crypto.randomBytes(32).toString('base64'); next.createdAt = Date.now(); }
+    if (kind !== 'mail' && !next.key) { next.key = vb.neuerSchluessel().toString('base64'); next.createdAt = Date.now(); }
     s[kind] = next;
     this.saveSettings(s);
     this.writeNow();
@@ -190,7 +174,7 @@ class Integrations {
     if (!s[kind]) throw new Error('Unbekannte Verknüpfung');
     s[kind] = { ...s[kind], enabled: false };
     this.saveSettings(s);
-    if (kind !== 'mail') { try { fs.rmSync(this.file('planwerk', kind), { force: true }); } catch { /* egal */ } }
+    if (kind !== 'mail') vb.kanalEntfernen({ ordner: this.dir, von: 'planwerk', an: kind });
     return this.status();
   }
 
@@ -198,7 +182,7 @@ class Integrations {
   renew(kind) {
     const s = this.settings();
     if (!s[kind] || kind === 'mail') throw new Error('Unbekannte Verknüpfung');
-    s[kind] = { ...s[kind], key: crypto.randomBytes(32).toString('base64'), createdAt: Date.now() };
+    s[kind] = { ...s[kind], key: vb.neuerSchluessel().toString('base64'), createdAt: Date.now() };
     this.saveSettings(s);
     this.writeNow();
     return this.status();
@@ -224,20 +208,21 @@ class Integrations {
     try {
       if (s.zenit.enabled && s.zenit.key) {
         const { ics, count } = buildIcs(data, { onlyMine: s.zenit.onlyMine });
-        fs.mkdirSync(this.dir, { recursive: true });
-        writeAtomic(this.file('planwerk', 'zenit'), seal(Buffer.from(s.zenit.key, 'base64'), 'planwerk', 'zenit', {
-          v: 1, from: 'planwerk', to: 'zenit', at: new Date().toISOString(), calendar: { name: 'Planwerk', color: '#e8a530' }, ics,
-        }));
+        vb.kanalSchreiben({
+          ordner: this.dir, von: 'planwerk', an: 'zenit', schluessel: Buffer.from(s.zenit.key, 'base64'),
+          inhalt: zenitFeed(ics),
+        });
         this.lastWrite.zenit = { at: Date.now(), count };
       }
       if (s.orbit.enabled && s.orbit.key) {
         const feed = buildOrbitFeed(data);
-        fs.mkdirSync(this.dir, { recursive: true });
-        writeAtomic(this.file('planwerk', 'orbit'), seal(Buffer.from(s.orbit.key, 'base64'), 'planwerk', 'orbit', {
-          v: 1, from: 'planwerk', to: 'orbit', at: new Date().toISOString(), ...feed,
-        }));
+        vb.kanalSchreiben({
+          ordner: this.dir, von: 'planwerk', an: 'orbit', schluessel: Buffer.from(s.orbit.key, 'base64'),
+          inhalt: { v: 1, from: 'planwerk', to: 'orbit', at: new Date().toISOString(), ...feed },
+        });
         this.lastWrite.orbit = { at: Date.now(), count: feed.tasks.length };
       }
+      this.lastError = null;
     } catch (e) {
       this.lastError = e.message;
     }
@@ -249,12 +234,17 @@ class Integrations {
     const s = this.settings();
     const read = (kind) => {
       if (!s[kind].enabled || !s[kind].key) return null;
-      try { return open(Buffer.from(s[kind].key, 'base64'), kind, 'planwerk', fs.readFileSync(this.file(kind, 'planwerk'))); } catch { return null; }
+      const r = vb.kanalLesen({ ordner: this.dir, von: kind, an: 'planwerk', schluessel: Buffer.from(s[kind].key, 'base64'), maxBytes: 4 * 1024 * 1024 });
+      return r.ok && r.inhalt && typeof r.inhalt === 'object' && !Array.isArray(r.inhalt) ? r.inhalt : null;
     };
     const z = read('zenit');
     const o = read('orbit');
     const before = JSON.stringify(this.orbitTimes);
-    this.replies = { zenit: z ? { at: z.at, version: z.version } : null, orbit: o ? { at: o.at, version: o.version, capabilities: o.capabilities || [] } : null };
+    const text = (v, max) => (typeof v === 'string' ? v.slice(0, max) : null);
+    this.replies = {
+      zenit: z ? { at: text(z.at, 40), version: text(z.version, 20) } : null,
+      orbit: o ? { at: text(o.at, 40), version: text(o.version, 20), capabilities: Array.isArray(o.capabilities) ? o.capabilities.filter((c) => typeof c === 'string').slice(0, 20) : [] } : null,
+    };
     const times = {};
     if (o && o.bookings && typeof o.bookings === 'object') {
       for (const [taskId, min] of Object.entries(o.bookings)) if (/^[A-Za-z0-9_-]{1,40}$/.test(taskId) && Number.isFinite(min) && min >= 0) times[taskId] = Math.round(min);
@@ -277,36 +267,4 @@ class Integrations {
   close() { clearInterval(this.poll); clearTimeout(this.timer); }
 }
 
-/**
- * Liest einen Link planwerk://… (aus Mail, Zenit oder einem Einladungscode).
- * Gibt nur harmlose Absichten zurück – ausgeführt wird erst nach Bestätigung.
- */
-function parseAppUrl(raw) {
-  if (typeof raw !== 'string' || raw.length > 8000 || !/^planwerk:\/\//i.test(raw)) return null;
-  let u;
-  try { u = new URL(raw); } catch { return null; }
-  const host = u.hostname.toLowerCase();
-  const p = (k) => (u.searchParams.get(k) || '').slice(0, 5000);
-  if (host === 'aufgabe' || host === 'task') {
-    const title = p('titel') || p('title');
-    if (!title.trim()) return null;
-    return {
-      type: 'task',
-      title: title.replace(/[\u0000-\u001F]/g, ' ').trim().slice(0, 300),
-      description: (p('notiz') || p('beschreibung') || p('description')).slice(0, 5000),
-      source: (p('quelle') || p('source')).slice(0, 40),
-      link: /^(https?:|mailto:)/i.test(p('link')) ? p('link').slice(0, 2000) : '',
-    };
-  }
-  if (host === 'oeffnen' || host === 'open') {
-    const task = p('aufgabe') || p('task');
-    const project = p('projekt') || p('project');
-    if (!/^[A-Za-z0-9_-]{1,40}$/.test(task)) return null;
-    return { type: 'open-task', taskId: task, projectId: /^[A-Za-z0-9_-]{1,40}$/.test(project) ? project : null };
-  }
-  // Einladungscode eines Hosts: planwerk://<adresse>:<port>/?fp=…&code=…
-  if (u.searchParams.get('fp') && u.searchParams.get('code')) return { type: 'connect', code: raw.slice(0, 600) };
-  return null;
-}
-
-module.exports = { Integrations, buildIcs, buildOrbitFeed, linkCode, seal, open, parseAppUrl, linkDir };
+module.exports = { Integrations, buildIcs, buildOrbitFeed, zenitFeed, taskLink, linkCode, seal, open, linkDir };

@@ -10,6 +10,9 @@
  *  - IPC nur vom eigenen Fenster, jede Eingabe wird im Modell geprüft
  *  - Daten verschlüsselt (AES-256-GCM), Schlüssel durch Windows (DPAPI) geschützt,
  *    zusätzlich mit einem Wiederherstellungsschlüssel wiederherstellbar
+ *    (gemeinsamer Tresor-Kern vendor/sphere-core/electron/vault, Formate unverändert)
+ *  - Verbund mit den anderen Sphere-Apps (vendor/sphere-core/electron/suite): Links öffnen
+ *    nur vorausgefüllte Dialoge, gestartet werden nur geprüfte Programme
  */
 const {
   app, BrowserWindow, ipcMain, session, shell, protocol, dialog, safeStorage,
@@ -29,7 +32,7 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const crypto = require('crypto');
-const { SecureStore, writeAtomic } = require('./secure-file');
+const { SecureStore } = require('./secure-file');
 const { Workspace, createWorkspaceData, repairWorkspace, OpError, noteView } = require('./model');
 const { WorkspaceStorage, readBundle, readBundleHeader, readFolder } = require('./storage');
 const { BlobStore } = require('./blobs');
@@ -42,30 +45,48 @@ const { generateHostCertificate, lanAddresses, buildConnectionString, fpShort, v
 const { Updater, cleanupRules } = require('./updater');
 const { writeExport, readExport } = require('./export');
 const attachments = require('./attachments');
-const { Integrations, parseAppUrl } = require('./integrations');
+const { Integrations } = require('./integrations');
+const { intentsFromArgv, findTask, terminWerte } = require('./verbund');
+const { createKeyStore } = require('./schluessel');
 const { builtinList } = require('./templates');
 const { blobRefs, yDocToJson } = require('./ydoc');
 const UPDATE_KEY = require('./update-key');
+const V = require('../vendor/sphere-core/electron/vault/index.cjs');
+const vb = require('../vendor/sphere-core/electron/suite/index.cjs');
+const { windowColors } = require('../vendor/sphere-core/design/tokens.cjs');
 
 // ------------------------------------------------------------ Start-Setup --
 app.setAppUserModelId(config.APP_ID);
-const PORTABLE_DIR = process.env.PORTABLE_EXECUTABLE_DIR || null;
-const PORTABLE_FILE = process.env.PORTABLE_EXECUTABLE_FILE || null;
-// Installiert (NSIS): Deinstallationsprogramm liegt neben der .exe
-const INSTALLED = !PORTABLE_FILE && app.isPackaged && fs.existsSync(path.join(path.dirname(process.execPath), 'Uninstall Planwerk.exe'));
-const VARIANT = PORTABLE_FILE ? 'portable' : INSTALLED ? 'installed' : 'dev';
-const EXE_PATH = PORTABLE_FILE || (INSTALLED ? process.execPath : null);
+const UNINSTALLER = 'Uninstall Planwerk.exe';
+// Variante nur über den Update-Kern (detectMode): «portabel» nur, wenn Planwerk wirklich aus seiner eigenen
+// portablen Hülle läuft. Ein geerbtes PORTABLE_EXECUTABLE_FILE (eine andere portable App hat Planwerk gestartet)
+// zählt nicht – sonst hielte sich die installierte Version für portabel mit dem Pfad der anderen App.
+const MODE = upd.detectMode({ isPackaged: app.isPackaged, uninstaller: UNINSTALLER });
+const VARIANT = MODE.mode === 'portable' ? 'portable' : MODE.mode === 'installer' ? 'installed' : 'dev';
+const EXE_PATH = VARIANT === 'dev' ? null : MODE.target;
+const PORTABLE_FILE = VARIANT === 'portable' ? MODE.target : null;
+const PORTABLE_DIR = PORTABLE_FILE ? path.dirname(PORTABLE_FILE) : null;
 const ARGS = process.argv.slice(1);
 const SELFTEST = ARGS.includes('--selftest') ? ARGS[ARGS.indexOf('--selftest') + 1] || '' : null;
 // Update-Test aus der echten App (nur Build-Server): «--sphere-update-test=<datei>» wirkt nur zusammen
 // mit der Umgebungsvariable SPHERE_UPDATE_TEST_OUT. Legt die Datei als geladenes Update bereit und
 // beendet sich wie bei «Jetzt neu starten» – mit leerem Temp-Ordner, nie mit echten Daten.
 const UPDATE_TEST = SELFTEST === null ? upd.updateTestRequest() : null;
+// Windows-Test des Verbunds (nur Build-Server, nur gepackt): PLANWERK_VERBUND_TEST_OUT=<…\ergebnis.json>. Planwerk
+// startet unsichtbar mit leerem Datenordner neben der Ergebnisdatei (nie mit echten Daten, ohne Update-Prüfung),
+// meldet sich im Verbund an (Anmeldedatei, Link-Protokoll) und schreibt das Ergebnis sowie jede empfangene Absicht
+// dorthin. PLANWERK_VERBUND_TEST_STARTEN=<App-ID>: diese App über den Verbund starten (Rückfragen werden abgelehnt
+// und nur vermerkt). Andere Apps bekommen diese Variablen nie (der Verbund entfernt PLANWERK_* beim Starten).
+const VERBUND_TEST = (() => {
+  const out = process.env.PLANWERK_VERBUND_TEST_OUT;
+  if (SELFTEST !== null || UPDATE_TEST || !app.isPackaged || typeof out !== 'string' || !path.isAbsolute(out)) return null;
+  return { out, dir: path.join(path.dirname(out), 'planwerk-verbund-test'), starten: process.env.PLANWERK_VERBUND_TEST_STARTEN || null };
+})();
 let AUTOSTART = ARGS.includes('--autostart');
 
 app.setPath('userData', UPDATE_TEST
   ? fs.mkdtempSync(path.join(os.tmpdir(), 'planwerk-update-test-'))
-  : path.join(app.getPath('appData'), 'Planwerk'));
+  : VERBUND_TEST ? VERBUND_TEST.dir : path.join(app.getPath('appData'), 'Planwerk'));
 const APPDATA_DATA_DIR = path.join(app.getPath('userData'), 'data');
 const APP_STATE_FILE = path.join(app.getPath('userData'), 'app-state.json');
 const readAppState = () => { try { return JSON.parse(fs.readFileSync(APP_STATE_FILE, 'utf8')); } catch { return {}; } };
@@ -81,7 +102,7 @@ const hasData = (dir) => fs.existsSync(path.join(dir, 'core.sbx')) || fs.existsS
  */
 const DATA_DIR = (() => {
   if (SELFTEST !== null) return path.join(os.tmpdir(), `planwerk-selbsttest-${process.pid}`);
-  if (UPDATE_TEST) return path.join(app.getPath('userData'), 'data');
+  if (UPDATE_TEST || VERBUND_TEST) return path.join(app.getPath('userData'), 'data');
   const state = readAppState();
   const base = PORTABLE_DIR && path.join(PORTABLE_DIR, 'Planwerk-Daten');
   let dir = APPDATA_DATA_DIR;
@@ -158,51 +179,31 @@ let sessionEnding = false; // Windows fährt herunter / meldet ab → kein Updat
 let integrations = null;
 let pendingRecovery = null;
 let servicesStarted = false;
+let verbund = null; // Verbund der Sphere-Apps (App-Leiste, Links, «Termin in Zenit»)
+let startupDone = false;
+const startupArgv = [];
 const remotes = new Map();
 const pendingJoins = new Map();
 const hostLog = [];
-const intents = [];
+// Absichten aus Links und dem Infobereich – höchstens 10 warten, gleiche innert 3 s nur einmal (Schutz vor Fluten)
+const intents = new vb.AbsichtenPuffer();
 
 const send = (channel, ...args) => {
   if (win && !win.isDestroyed()) win.webContents.send(channel, ...args);
 };
 
 // ---------------------------------------------------- Schlüssel & Speicher --
-const KEY_FILE = () => path.join(DATA_DIR, 'key.bin');
-const RAW_KEY_FILE = () => path.join(DATA_DIR, 'key.raw');
 const RECOVERY_FILE = () => path.join(DATA_DIR, 'key-recovery.json');
 
 function readRecoveryWrap(dir = DATA_DIR) {
   try { return JSON.parse(fs.readFileSync(path.join(dir, 'key-recovery.json'), 'utf8')); } catch { return null; }
 }
 
-function loadKey() {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  if (fs.existsSync(KEY_FILE())) {
-    let key;
-    try {
-      key = Buffer.from(safeStorage.decryptString(fs.readFileSync(KEY_FILE())), 'base64');
-    } catch {
-      throw Object.assign(new Error('Der Schlüssel dieses Datenordners gehört zu einem anderen Windows-Konto oder PC.'), { code: 'KEY' });
-    }
-    if (key.length !== 32) throw Object.assign(new Error('Schlüsseldatei ist beschädigt.'), { code: 'KEY' });
-    return { key, protected: true };
-  }
-  if (fs.existsSync(RAW_KEY_FILE())) return { key: fs.readFileSync(RAW_KEY_FILE()), protected: false };
-  if (hasData(DATA_DIR)) throw Object.assign(new Error('Der Schlüssel zu diesen Daten fehlt.'), { code: 'KEY' });
-  const key = crypto.randomBytes(32);
-  storeKey(key);
-  return { key, protected: safeStorage.isEncryptionAvailable() };
-}
-
-function storeKey(key) {
-  if (safeStorage.isEncryptionAvailable()) {
-    writeAtomic(KEY_FILE(), safeStorage.encryptString(key.toString('base64')));
-    fs.rmSync(RAW_KEY_FILE(), { force: true });
-  } else {
-    writeAtomic(RAW_KEY_FILE(), key);
-  }
-}
+// Datenschlüssel (key.bin mit Windows-Schutz, sonst key.raw) über den Tresor-Kern – Format wie bis Planwerk 1.2
+const keyStore = createKeyStore({ dir: DATA_DIR, safeStorage, hasData });
+const loadKey = () => keyStore.loadKey();
+const storeKey = (key) => keyStore.storeKey(key);
+const deviceProtection = () => keyStore.deviceProtection();
 
 function defaultLocal() {
   return {
@@ -233,10 +234,10 @@ function migrateLegacy(data, key) {
   for (const n of Object.values(data.notes || {})) walk(n.doc);
 }
 
-function initData() {
-  keyInfo = loadKey();
+async function initData() {
+  keyInfo = await loadKey();
   storage = new WorkspaceStorage({ dir: DATA_DIR, key: keyInfo.key, recoveryWrap: () => readRecoveryWrap() });
-  const { data } = storage.load(() => createWorkspaceData(os.userInfo().username || 'Ich'), (d) => migrateLegacy(d, keyInfo.key));
+  const { data } = await storage.load(() => createWorkspaceData(os.userInfo().username || 'Ich'), (d) => migrateLegacy(d, keyInfo.key));
   repairWorkspace(data);
   blobs = new BlobStore({ dir: path.join(DATA_DIR, 'blobs'), key: keyInfo.key, salt: data.blobSalt });
   localStore = new SecureStore({ file: path.join(DATA_DIR, 'local.sbx'), key: keyInfo.key, name: 'local' });
@@ -427,7 +428,7 @@ function createWindow({ show = true } = {}) {
     minWidth: 960,
     minHeight: 600,
     show: false,
-    backgroundColor: theme !== 'light' ? '#0d0b0a' : '#f6f3ee',
+    backgroundColor: windowColors(theme === 'light' ? 'light' : 'dark', 'planwerk').backgroundColor,
     title: 'Planwerk',
     icon: fs.existsSync(ICON_PATH) ? ICON_PATH : undefined,
     titleBarStyle: 'hidden',
@@ -512,10 +513,10 @@ function showWindow() {
   else { if (win.isMinimized()) win.restore(); win.show(); win.focus(); }
 }
 
+/** Titelleiste (Fensterknöpfe oben rechts) in den Farben der Design-Grundlage, Höhe wie Planwerks Kopfzeile. */
 function overlayFor(theme) {
-  return theme === 'light'
-    ? { color: '#efeae2', symbolColor: '#3b342d', height: 40 }
-    : { color: '#110f0e', symbolColor: '#d9cfc0', height: 40 };
+  const c = windowColors(theme === 'light' ? 'light' : 'dark', 'planwerk').titleBarOverlay;
+  return { color: c.color, symbolColor: c.symbolColor, height: 40 };
 }
 
 function ensureTray() {
@@ -550,16 +551,19 @@ function openExternalSafe(url) {
 /** Absichten aus Links (planwerk://…) an die Oberfläche geben – nie direkt ausführen. */
 function pushIntent(intent) {
   if (!intent) return;
-  intents.push(intent);
-  if (intents.length > 10) intents.shift();
-  send('app:intent');
+  if (intents.hinzufuegen(intent)) send('app:intent');
 }
-function intentFromArgv(argv) {
-  for (const a of argv || []) {
-    const i = parseAppUrl(a);
-    if (i) return i;
-  }
-  return null;
+
+/**
+ * Links aus einer Befehlszeile (erster Start, zweite Instanz, Protokoll «planwerk://» mit «--») als Absichten an die
+ * Oberfläche – Prüfung über den Verbund (electron/verbund.js). Fehler ohne Link-Inhalt (der kann privat sein).
+ */
+function handleArgv(argv) {
+  const { intents: list, fehler } = intentsFromArgv(argv);
+  for (const f of fehler) console.warn('Link abgelehnt:', f.meldung);
+  for (const i of list) pushIntent(i);
+  if (VERBUND_TEST && list.length) verbundTestMelden({ absichten: list.map((i) => ({ type: i.type, title: i.title || null, taskId: i.taskId || null, source: i.source || null, due: i.due || null })) }, true);
+  return list;
 }
 
 // ---------------------------------------------------------------- Sicherheit --
@@ -689,7 +693,7 @@ function siblingDataFolders() {
 
 function registerIpc() {
   handle('app:info', appInfo, { whenLocked: true });
-  handle('app:intents', () => intents.splice(0));
+  handle('app:intents', () => intents.nehmen());
   handle('ui:set', (patch) => {
     const allowed = ['theme', 'autoUpdate', 'onboarded', 'sidebar', 'hideDone', 'lastRoute', 'density', 'images', 'elektro', 'recoveryHint'];
     for (const k of Object.keys(patch || {})) if (allowed.includes(k)) localState.ui[k] = patch[k];
@@ -936,19 +940,28 @@ function registerIpc() {
     setTimeout(() => { if (clipboard.readText() === code) clipboard.clear(); }, 60 * 1000);
     return true;
   });
-  handle('recovery:confirm', (answers) => {
+  handle('recovery:confirm', async (answers) => {
     if (!pendingRecovery || Date.now() - pendingRecovery.at > 30 * 60 * 1000) throw new Error('Bitte neu beginnen.');
     const list = Array.isArray(answers) ? answers : [];
     for (const n of pendingRecovery.positions) {
       const a = list.find((x) => x && x.pos === n);
-      if (!a || keys.normalizeGroup(a.value) !== keys.codeGroup(pendingRecovery.code, n)) {
+      if (!a || !keys.groupMatches(pendingRecovery.code, n, String(a.value || '').slice(0, 20))) {
         throw userError(`Gruppe ${n + 1} stimmt nicht. Prüfe deine Notiz und versuche es nochmals.`);
       }
     }
-    const old = readRecoveryWrap();
-    if (old) fs.copyFileSync(RECOVERY_FILE(), path.join(DATA_DIR, `key-recovery-alt-${Date.now()}.json`));
-    writeAtomic(RECOVERY_FILE(), Buffer.from(JSON.stringify(keys.wrapKey(keyInfo.key, pendingRecovery.bytes), null, 2)));
+    // Während das Einpacken läuft (scrypt, asynchron), kein zweiter Abschluss
+    const pr = pendingRecovery;
     pendingRecovery = null;
+    try {
+      const wrap = await keys.wrapKey(keyInfo.key, pr.bytes);
+      const old = readRecoveryWrap();
+      if (old) fs.copyFileSync(RECOVERY_FILE(), path.join(DATA_DIR, `key-recovery-alt-${Date.now()}.json`));
+      // Atomar mit Gegenprobe (Tresor-Kern): erst danach ersetzt die neue Datei die bisherige
+      await V.writePlanwerkRecovery(DATA_DIR, wrap);
+    } catch (e) {
+      pendingRecovery = pr;
+      throw e;
+    }
     // Sofort eine Sicherung mit dem neuen Schlüssel ablegen
     storage.backupDaily(true);
     return recoveryStatus();
@@ -981,8 +994,9 @@ function registerIpc() {
     if (!locked) return true;
     const wrap = readRecoveryWrap();
     if (!wrap) throw userError('In diesem Datenordner gibt es keinen Wiederherstellungsschlüssel.');
-    const key = keys.unwrapKey(wrap, str(code, 200));
-    storeKey(key);
+    const key = await keys.unwrapKey(wrap, str(code, 200));
+    if (!locked) return true; // inzwischen schon entsperrt (zweiter Klick)
+    await storeKey(key); // neu an dieses Windows-Konto gebunden – mit Gegenprobe
     await unlockAndStart();
     return true;
   }, { whenLocked: true });
@@ -1022,7 +1036,7 @@ function registerIpc() {
     });
     if (res.canceled || !res.filePaths[0]) return null;
     const incoming = [];
-    const payload = readExport(res.filePaths[0], str(password, 500), (id, data, mime) => incoming.push({ id, data, mime }));
+    const payload = await readExport(res.filePaths[0], str(password, 500), (id, data, mime) => incoming.push({ id, data, mime }));
     if (!payload || payload.kind !== 'planwerk-backup' || !payload.workspace || !payload.workspace.projects) {
       throw new Error('Die Datei enthält keine gültige Sicherung.');
     }
@@ -1047,16 +1061,9 @@ function registerIpc() {
   handle('integrations:status', () => integrations.status());
   handle('integrations:enable', (kind, opts) => {
     const k = str(kind, 10);
-    const st = integrations.enable(k, k === 'zenit' && opts ? { onlyMine: opts.onlyMine === true } : {});
-    if (k === 'mail') registerProtocol(true);
-    return st;
+    return integrations.enable(k, k === 'zenit' && opts ? { onlyMine: opts.onlyMine === true } : {});
   });
-  handle('integrations:disable', (kind) => {
-    const k = str(kind, 10);
-    const st = integrations.disable(k);
-    if (k === 'mail') registerProtocol(false);
-    return st;
-  });
+  handle('integrations:disable', (kind) => integrations.disable(str(kind, 10)));
   handle('integrations:renew', (kind) => integrations.renew(str(kind, 10)));
   handle('integrations:copyCode', (kind) => {
     const code = integrations.code(str(kind, 10));
@@ -1068,8 +1075,8 @@ function registerIpc() {
   handle('integrations:openFolder', () => { fs.mkdirSync(integrations.dir, { recursive: true }); return shell.openPath(integrations.dir); });
 
   // ----- Updates
-  handle('update:state', () => updater.state);
-  handle('update:check', () => updater.check());
+  handle('update:state', () => (updater ? updater.state : null));
+  handle('update:check', () => (updater ? updater.check() : null));
   handle('update:install', () => {
     if (!updater || updater.state.status !== 'ready') return false;
     // «Jetzt neu starten»: speichern, einspielen, neu starten. Nicht abwarten – die Oberfläche
@@ -1077,9 +1084,18 @@ function registerIpc() {
     quitApp({ explicit: true, relaunch: true, force: true });
     return true;
   });
-  handle('update:dismissResult', () => updater.dismissResult());
+  handle('update:dismissResult', () => (updater ? updater.dismissResult() : null));
 
   handle('shell:open', (url) => { openExternalSafe(str(url, 2000)); return true; });
+
+  // ----- Verbund: Aufgabe → «Termin in Zenit» (Werte baut der Hauptprozess aus den eigenen Daten, Zenit fragt nach)
+  handle('verbund:termin', async (wsId, projectId, taskId) => {
+    if (!verbund) return { ok: false, grund: 'fehler', meldung: 'Die Verbindung zu den anderen Sphere-Apps ist nicht verfügbar.' };
+    const data = wsId === 'local' ? (workspace && workspace.data) : (remotes.get(str(wsId, 40)) || {}).view;
+    const found = findTask(data, str(projectId, 40), str(taskId, 40));
+    if (!found) throw userError('Aufgabe nicht gefunden.');
+    return verbund.senden('zenit', 'termin', terminWerte(found.task, found.project, { lokal: wsId === 'local' }));
+  });
 }
 
 // ------------------------------------------------------- Wiederherstellung --
@@ -1119,10 +1135,10 @@ async function restoreFrom(p, secret) {
   let wrap;
   if (src.kind === 'folder') {
     wrap = readRecoveryWrap(p);
-    key = keys.unwrapKey(wrap, secret);
+    key = await keys.unwrapKey(wrap, secret);
     data = readFolder(p, key);
   } else {
-    const r = readBundle(p, { unlock: (h) => { wrap = h.recovery; return keys.unwrapKey(h.recovery, secret); } });
+    const r = await readBundle(p, { unlock: (h) => { wrap = h.recovery; return keys.unwrapKey(h.recovery, secret); } });
     key = r.key;
     data = r.data;
   }
@@ -1149,8 +1165,8 @@ async function restoreFrom(p, secret) {
       new SecureStore({ file: path.join(DATA_DIR, 'local.sbx'), key, name: 'local' }).saveNow(oldLocal);
     } catch { /* dann eben Standard */ }
   }
-  storeKey(key);
-  writeAtomic(RECOVERY_FILE(), Buffer.from(JSON.stringify(wrap, null, 2)));
+  await storeKey(key);
+  await V.writePlanwerkRecovery(DATA_DIR, wrap);
   const st = new WorkspaceStorage({ dir: DATA_DIR, key, recoveryWrap: () => wrap });
   st.data = repairWorkspace(data);
   st.writeAll();
@@ -1174,7 +1190,7 @@ async function replaceWorkspace(data, hostCert) {
 }
 
 async function unlockAndStart({ reload = true } = {}) {
-  initData();
+  await initData();
   startServices();
   if (win && reload) win.webContents.reload();
 }
@@ -1337,12 +1353,79 @@ function applyAutostart() {
   } catch { /* nicht verfügbar */ }
 }
 
-function registerProtocol(on) {
-  if (VARIANT === 'dev' || !EXE_PATH) return;
+// ------------------------------------------------------------------ Verbund --
+/**
+ * Verbund der Sphere-Apps (Kern vendor/sphere-core/electron/suite):
+ *  - Anmeldung %LOCALAPPDATA%\Sphere Interactive\Apps\planwerk.json (nur gepackt): andere Apps finden Planwerk,
+ *    sehen die Version und welche Links diese Version versteht (aufgabe, oeffnen).
+ *  - Link-Protokoll «planwerk://» pro Benutzer mit «"<exe>" -- "%1"»: die installierte Version trägt sich immer
+ *    ein, die portable nur, wenn kein anderes, noch vorhandenes Programm eingetragen ist.
+ *  - App-Leiste (IPC-Kanäle des Kerns – die Oberfläche bekommt keine Pfade, Rückfragen zeigt der Hauptprozess).
+ * Ein Fehler hier darf Planwerk nie am Starten hindern.
+ */
+function setupVerbund() {
+  const own = vb.eigeneInstallation(MODE, { uninstaller: UNINSTALLER });
   try {
-    if (on) app.setAsDefaultProtocolClient('planwerk', EXE_PATH, []);
-    else app.removeAsDefaultProtocolClient('planwerk', EXE_PATH, []);
-  } catch { /* nicht verfügbar */ }
+    verbund = vb.createVerbund({
+      app: 'planwerk',
+      version: app.getVersion(),
+      exe: own.exe,
+      art: own.art,
+      datenOrdner: app.getPath('userData'),
+      aktionen: ['aufgabe', 'oeffnen'],
+      bestaetigen: VERBUND_TEST
+        ? verbundTestRueckfrage
+        : vb.electronBestaetigung({ dialog, fenster: () => (win && !win.isDestroyed() && win.isVisible() ? win : null) }),
+      oeffneExtern: (url) => shell.openExternal(url),
+      log: (m, x) => console.warn(m, x || ''), // nie Link-Inhalte
+    });
+    verbund.ipcEinrichten(ipcMain, { erlaubt: isTrusted });
+  } catch (e) {
+    console.error('Verbund:', e.message);
+    verbund = null;
+    return { own, anmeldung: null, protokoll: Promise.resolve(null) };
+  }
+  const anmeldung = verbund.anmelden();
+  const protokoll = verbund.protokoll(app).catch((e) => ({ registriert: false, grund: e.message }));
+  return { own, anmeldung, protokoll };
+}
+
+// Windows-Test des Verbunds (nur mit PLANWERK_VERBUND_TEST_OUT, siehe oben): Ergebnis in die Datei schreiben.
+function verbundTestMelden(patch, append = false) {
+  if (!VERBUND_TEST) return;
+  try {
+    let cur = {};
+    try { cur = JSON.parse(fs.readFileSync(VERBUND_TEST.out, 'utf8')); } catch { /* neu */ }
+    for (const [k, v] of Object.entries(patch)) cur[k] = append && Array.isArray(v) ? [...(Array.isArray(cur[k]) ? cur[k] : []), ...v] : v;
+    const tmp = `${VERBUND_TEST.out}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(cur, null, 2));
+    fs.renameSync(tmp, VERBUND_TEST.out);
+  } catch (e) {
+    console.error('Verbund-Test:', e.message);
+  }
+}
+
+// Im Test werden Rückfragen («an diesem Ort starten?») nur vermerkt und abgelehnt.
+async function verbundTestRueckfrage({ app: id, exe, art }) {
+  verbundTestMelden({ rueckfragen: [{ app: id, exe, art }] }, true);
+  return false;
+}
+
+async function runVerbundTest(vs) {
+  const r = {
+    app: 'planwerk', version: app.getVersion(), variant: VARIANT, mode: MODE.mode, kind: MODE.kind, inherited: !!MODE.inherited,
+    exe: EXE_PATH, art: vs.own.art, verbundExe: vs.own.exe, anmeldung: vs.anmeldung, protokoll: await vs.protokoll,
+  };
+  if (verbund && VERBUND_TEST.starten) {
+    try { r.starten = await verbund.starten(VERBUND_TEST.starten); } catch (e) { r.starten = { ok: false, grund: 'ausnahme', meldung: e.message }; }
+  }
+  try {
+    r.liste = verbund ? (await verbund.liste({ neu: true })).map((e) => ({ id: e.id, zustand: e.zustand, installierbar: e.installierbar, taste: e.taste })) : null;
+  } catch (e) { r.liste = { fehler: e.message }; }
+  r.bereit = true;
+  verbundTestMelden(r);
+  // Notbremse: spätestens nach 5 Minuten beenden (der Test beendet Planwerk normalerweise selbst)
+  setTimeout(() => quitApp({ explicit: true }), 5 * 60 * 1000).unref();
 }
 
 /**
@@ -1377,7 +1460,6 @@ function startServices() {
     onChange: (evt) => send('integrations:changed', evt),
   });
   integrations.writeNow();
-  if (integrations.settings().mail.enabled) registerProtocol(true);
   applyAutostart();
   // Sicherheitsnetz: regelmässig alles mit der Platte abgleichen
   setInterval(() => { try { storage.verifyAll(); } catch (e) { console.error(e); } }, 10 * 60 * 1000);
@@ -1388,7 +1470,10 @@ function startServices() {
 
 // ---------------------------------------------------------------- Selbsttest --
 async function runSelftest(outFile) {
-  const result = { app: 'planwerk', version: app.getVersion(), variant: VARIANT, exe: EXE_PATH, checks: {}, ok: false };
+  const result = {
+    app: 'planwerk', version: app.getVersion(), variant: VARIANT, exe: EXE_PATH,
+    mode: MODE.mode, kind: MODE.kind, inherited: !!MODE.inherited, checks: {}, ok: false,
+  };
   const check = async (name, fn) => {
     try { result.checks[name] = { ok: true, ...(await fn() || {}) }; } catch (e) { result.checks[name] = { ok: false, error: e.message }; }
   };
@@ -1405,20 +1490,45 @@ async function runSelftest(outFile) {
     if (safeStorage.decryptString(safeStorage.encryptString(k)) !== k) throw new Error('DPAPI-Rundlauf fehlgeschlagen');
     return {};
   });
-  await check('storage', () => {
+  await check('tresor', async () => {
+    // Schlüssel über den Tresor-Kern – und in beide Richtungen so, wie Planwerk bis 1.2 key.bin liest und schreibt
+    // (safeStorage, synchrone Schnittstelle, Inhalt Base64). Wiederherstellungsschlüssel einpacken und öffnen.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pw-selftest-key-'));
+    try {
+      const dev = await deviceProtection();
+      if (process.platform === 'win32' && dev.kind !== 'sync') throw new Error(`Windows-Schutz nicht verfügbar (${dev.kind})`);
+      const key = V.newDataKey();
+      const w = await V.writePlanwerkKey(dir, key, dev);
+      if (process.platform === 'win32' && !w.protected) throw new Error('key.bin ohne Windows-Schutz geschrieben');
+      if (w.protected) {
+        const alt = Buffer.from(safeStorage.decryptString(fs.readFileSync(path.join(dir, 'key.bin'))), 'base64');
+        if (!alt.equals(key)) throw new Error('key.bin wäre für Planwerk 1.2 nicht lesbar');
+        const key2 = crypto.randomBytes(32);
+        fs.writeFileSync(path.join(dir, 'key.bin'), safeStorage.encryptString(key2.toString('base64')));
+        const r = await V.readPlanwerkKey(dir, dev);
+        if (!r || !r.protected || !r.key.equals(key2)) throw new Error('key.bin aus Planwerk 1.2 nicht lesbar');
+      }
+      const { code } = keys.newRecoveryCode();
+      const wrap = await keys.wrapKey(key, code);
+      if (!(await keys.unwrapKey(wrap, code)).equals(key)) throw new Error('Wiederherstellungsschlüssel');
+      return { device: dev.kind, protected: w.protected, vault: V.VAULT_VERSION };
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+  await check('storage', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pw-selftest-'));
     try {
       const key = crypto.randomBytes(32);
-      const { code, bytes: cb } = keys.newRecoveryCode();
-      const wrap = keys.wrapKey(key, cb);
+      const { code } = keys.newRecoveryCode();
+      const wrap = await keys.wrapKey(key, code);
       const st = new WorkspaceStorage({ dir, key, recoveryWrap: () => wrap });
-      const { data } = st.load(() => createWorkspaceData('Test'));
+      const { data } = await st.load(() => createWorkspaceData('Test'));
       repairWorkspace(data);
       const bs = new BlobStore({ dir: path.join(dir, 'blobs'), key, salt: data.blobSalt });
       const id = bs.put(Buffer.from('Planwerk'), 'text/plain');
       if (bs.get(id).data.toString() !== 'Planwerk') throw new Error('Dateiablage');
       const bundle = st.backupDaily(true);
-      const back = readBundle(bundle, { unlock: (h) => keys.unwrapKey(h.recovery, code) });
+      if (!bundle) throw new Error('Sicherung nicht geschrieben');
+      const back = await readBundle(bundle, { unlock: (h) => keys.unwrapKey(h.recovery, code) });
       if (Object.keys(back.data.projects).length < 2) throw new Error('Sicherung');
       return { files: fs.readdirSync(dir).length };
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
@@ -1434,6 +1544,27 @@ async function runSelftest(outFile) {
     if (VARIANT === 'portable' && !upd.isNsisLaunchDir(launchDir)) throw new Error(`Die portable .exe entpackt sich in einen festen Ordner (${launchDir}) – portable.unpackDirName: true fehlt`);
     return { mode: c.mode, core: upd.CORE_VERSION, launchDir };
   });
+  await check('verbund', () => {
+    // Katalog, Link-Prüfung (v2 und alte v1-Links) und die eigene Anmeldung – ohne etwas einzutragen.
+    vb.katalogPruefen();
+    const a = intentsFromArgv(['Planwerk.exe', '--', 'planwerk://aufgabe?v=2&titel=Selbsttest&quelle=mail', 'planwerk://oeffnen?aufgabe=t_1']).intents;
+    if (a.length !== 2 || a[0].type !== 'task' || a[1].type !== 'open-task') throw new Error('Links werden nicht erkannt');
+    const own = vb.eigeneInstallation(MODE, { uninstaller: UNINSTALLER });
+    if (VARIANT === 'installed' && (own.art !== 'installer' || own.exe !== process.execPath)) throw new Error(`Anmeldung als ${own.art}`);
+    if (VARIANT === 'portable' && (own.art !== 'portable' || own.exe !== PORTABLE_FILE)) throw new Error(`Anmeldung als ${own.art}`);
+    const befehl = own.exe && process.platform === 'win32' ? vb.protokollBefehl(own.exe) : null;
+    return { art: own.art, exe: own.exe, befehl, verbund: vb.VERBUND_VERSION };
+  });
+  if (process.env.PLANWERK_SELBSTTEST_DATEN === '1') {
+    // Nur für den Build-Server (Update von einer älteren Version): den Datenordner dieses Kontos NUR LESEN –
+    // Schlüssel (Windows-Schutz) und alle Dateien öffnen, nichts schreiben.
+    await check('daten', async () => {
+      const r = await V.readPlanwerkKey(APPDATA_DATA_DIR, await deviceProtection());
+      if (!r) throw new Error('Kein Schlüssel im Datenordner');
+      const data = readFolder(APPDATA_DATA_DIR, r.key);
+      return { protected: r.protected, projects: Object.keys(data.projects || {}).length, notes: Object.keys(data.notes || {}).length };
+    });
+  }
   await check('renderer', () => {
     if (!fs.existsSync(path.join(RENDERER_DIR, 'index.html'))) throw new Error('Oberfläche fehlt');
     return {};
@@ -1444,10 +1575,16 @@ async function runSelftest(outFile) {
 }
 
 // ---------------------------------------------------------------- Lebenszyklus --
+// Zweite Instanz (Doppelklick, Link aus einer anderen App oder dem Browser): Fenster nach vorne, Links auswerten.
+// Während des Starts (Daten werden noch geöffnet) erst danach – vorher gibt es weder Fenster noch Protokoll.
 app.on('second-instance', (_e, argv) => {
   if (quitting) return; // Planwerk wird gerade beendet (evtl. für ein Update)
-  showWindow();
-  pushIntent(intentFromArgv(argv));
+  if (!startupDone) {
+    if (startupArgv.length < 10) startupArgv.push(Array.isArray(argv) ? argv.slice(0, 50) : []);
+    return;
+  }
+  if (!VERBUND_TEST) showWindow();
+  handleArgv(argv);
 });
 
 app.whenReady().then(async () => {
@@ -1456,19 +1593,28 @@ app.whenReady().then(async () => {
   if (UPDATE_TEST) { await runUpdateTest(); return; }
   clearMarkOfTheWeb();
   try {
-    initData();
+    await initData();
   } catch (e) {
     locked = { reason: e.code === 'KEY' ? 'key' : 'error', message: e.message, hasRecovery: !!readRecoveryWrap(), dataDir: DATA_DIR };
     if (e.code !== 'KEY') console.error(e);
   }
   hardenSessions();
   registerIpc();
-  await initUpdater();
-  if (!locked && installPendingAtStart()) return;
-  pushIntent(intentFromArgv(process.argv));
-  createWindow({ show: !(AUTOSTART && localState && localState.ui.autostartHidden) || !!locked });
+  const vs = setupVerbund();
+  if (!VERBUND_TEST) {
+    await initUpdater();
+    if (!locked && installPendingAtStart()) return;
+  }
+  handleArgv(process.argv);
+  createWindow({ show: !VERBUND_TEST && (!(AUTOSTART && localState && localState.ui.autostartHidden) || !!locked) });
   if (!locked) startServices();
+  startupDone = true;
+  for (const argv of startupArgv.splice(0)) {
+    if (!VERBUND_TEST) showWindow();
+    handleArgv(argv);
+  }
   powerMonitor.on('resume', () => { for (const r of remotes.values()) r.reconnectNow(); });
+  if (VERBUND_TEST) await runVerbundTest(vs);
 });
 
 app.on('window-all-closed', () => {

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   User, Users, Link2, ShieldCheck, Download, Info, Server, Copy, Check, Trash2, RefreshCw, Plug, KeyRound, FolderOpen,
   Upload, Lock, Wifi, Laptop, AlertTriangle, ShieldAlert, Clock, ExternalLink, Pencil, Moon, Sun, SlidersHorizontal,
-  Power, ImageDown, Zap, Blocks, CalendarDays, Timer, Mail, RotateCcw, CheckCircle2,
+  Power, ImageDown, Zap, Blocks, CalendarDays, Timer, Mail, RotateCcw, CheckCircle2, LayoutGrid,
 } from 'lucide-react';
 import { useApp } from '../store.jsx';
 import { Avatar, Swatches, Switch, Modal } from './ui.jsx';
@@ -179,7 +179,7 @@ function TeamTab() {
       )}
 
       {s.pendingJoins.length > 0 && (
-        <div className="panel" style={{ borderColor: 'var(--gold)' }}>
+        <div className="panel" style={{ borderColor: 'var(--gold-text)' }}>
           <h3><AlertTriangle size={17} />Wartende Beitrittsanfragen</h3>
           {s.pendingJoins.map((j) => (
             <div key={j.reqId} className="setting-row">
@@ -213,7 +213,7 @@ function TeamTab() {
                       <option value="viewer">Leser</option>
                     </select>
                   </td>
-                  <td className="hint">{d.online ? <span style={{ color: '#48c78e' }}>● online</span> : relTime(d.lastSeen)}</td>
+                  <td className="hint">{d.online ? <span style={{ color: 'var(--success)' }}>● online</span> : relTime(d.lastSeen)}</td>
                   <td style={{ textAlign: 'right' }}>
                     <button className="btn danger sm" onClick={async () => {
                       const ok = await confirm({ title: 'Gerät entfernen?', message: `${d.userName} (${d.name}) verliert sofort jeden Zugriff. Für einen neuen Zugang braucht es eine neue Einladung.`, confirmLabel: 'Entfernen', danger: true });
@@ -386,7 +386,7 @@ function SecurityTab() {
           </div>
         ) : (
           <div className="setting-row">
-            <div className="sr-text"><b><AlertTriangle size={14} color="var(--gold)" /> Noch nicht eingerichtet</b>
+            <div className="sr-text"><b><AlertTriangle size={14} color="var(--warn)" /> Noch nicht eingerichtet</b>
               <span>Ohne diesen Schlüssel sind deine Daten und Sicherungen nach einer Neuinstallation von Windows oder auf einem anderen PC nicht mehr lesbar.</span></div>
             <button className="btn primary" onClick={() => setSetup('new')}><KeyRound size={15} />Jetzt einrichten</button>
           </div>
@@ -431,7 +431,7 @@ function SecurityTab() {
             <div className="field"><label>Passwort (mind. 8 Zeichen)</label><input className="input" type="password" autoFocus value={pw} onChange={(e) => setPw(e.target.value)} /></div>
             {mode === 'export' && (
               <div className="field"><label>Passwort wiederholen</label><input className="input" type="password" value={pw2} onChange={(e) => setPw2(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && run()} />
-                {pw2 && pw !== pw2 && <span className="hint" style={{ color: '#ff7b80' }}>Passwörter stimmen nicht überein.</span>}
+                {pw2 && pw !== pw2 && <span className="hint" style={{ color: 'var(--danger)' }}>Passwörter stimmen nicht überein.</span>}
               </div>
             )}
             <div className="hint">{mode === 'export' ? 'Gut aufbewahren – das Passwort lässt sich nicht wiederherstellen.' : 'Der aktuelle Stand wird vorher automatisch gesichert.'}</div>
@@ -603,9 +603,17 @@ function IntegrationsTab() {
       <div className="hint">Planwerk arbeitet mit deinen anderen Sphere-Apps auf diesem PC zusammen. Alles bleibt lokal: Planwerk legt verschlüsselte Dateien in einen gemeinsamen Ordner, die nur die verknüpfte App mit ihrem Code lesen kann. Jede Verknüpfung ist einzeln ein- und ausschaltbar.</div>
 
       <div className="panel">
+        <h3><LayoutGrid size={17} />Sphere-Apps</h3>
+        <div className="hint">
+          Mit dem Knopf oben links (oder <span className="kbd">Alt</span>+<span className="kbd">A</span>) wechselst du zu einer anderen Sphere-App, <span className="kbd">Alt</span>+<span className="kbd">1</span> … <span className="kbd">9</span> öffnet sie direkt (1 Zenit, 2 Mail, 3 Planwerk, 4 Folio, 8 Bastion, 9 Orbit). Nicht installierte Apps lassen sich dort installieren.
+          In einer Aufgabe macht «Termin in Zenit» einen Vorschlag in Zenit, in Mail macht «Aufgabe in Planwerk» einen Vorschlag hier – gespeichert wird immer erst in der anderen App.
+        </div>
+      </div>
+
+      <div className="panel">
         <div className="setting-row">
-          <div className="sr-text"><b><CalendarDays size={15} /> Zenit – Fälligkeiten im Kalender</b>
-            <span>Aufgaben mit Datum erscheinen in Zenit als eigener Kalender «Planwerk» (nur lesen). Ein Klick auf den Termin öffnet die Aufgabe in Planwerk.</span></div>
+          <div className="sr-text"><b><CalendarDays size={15} /> Zenit – Fälligkeiten im Planer</b>
+            <span>Aufgaben mit Datum erscheinen in Zenit als eigener Kalender «Planwerk» (nur lesen, ab Zenit 1.6). Ein Klick auf die Aufgabe öffnet sie in Planwerk.</span></div>
           <Switch checked={st.zenit.enabled} onChange={(v) => run(() => (v ? api.integrations.enable('zenit', { onlyMine: st.zenit.onlyMine }) : api.integrations.disable('zenit')))} />
         </div>
         {st.zenit.enabled && (
@@ -617,7 +625,7 @@ function IntegrationsTab() {
             <div className="row">
               <button className="btn" onClick={() => copy('zenit')}><Copy size={15} />Verknüpfungscode kopieren</button>
               <button className="btn ghost sm" onClick={() => run(() => api.integrations.renew('zenit'))}>Neuer Code</button>
-              <span className="hint">In Zenit: Konten → Planwerk → Code einfügen.</span>
+              <span className="hint">In Zenit: Einstellungen → Verknüpfung mit Planwerk → Code einfügen.</span>
             </div>
             {linkInfo(st.zenit, 'Zenit')}
           </>
@@ -645,8 +653,7 @@ function IntegrationsTab() {
       <div className="panel">
         <div className="setting-row">
           <div className="sr-text"><b><Mail size={15} /> Mail – Aufgabe aus einer E-Mail</b>
-            <span>Mail kann eine E-Mail mit «Als Aufgabe in Planwerk» übergeben (Links «planwerk://…»). Planwerk öffnet dann die Schnell-Erfassung mit Betreff und Text – angelegt wird erst, wenn du «Hinzufügen» klickst. Unabhängig davon kannst du jederzeit eine .eml-Datei ins Planwerk-Fenster ziehen.</span></div>
-          <Switch checked={st.mail.enabled} onChange={(v) => run(() => (v ? api.integrations.enable('mail') : api.integrations.disable('mail')))} />
+            <span>In Mail (ab Version 1.1) macht «Aufgabe in Planwerk» einen Vorschlag: Planwerk öffnet die Schnell-Erfassung mit Betreff und Text – angelegt wird erst, wenn du «Hinzufügen» klickst. Dafür braucht es keinen Code. Unabhängig davon kannst du jederzeit eine .eml-Datei ins Planwerk-Fenster ziehen.</span></div>
         </div>
       </div>
 
@@ -654,7 +661,7 @@ function IntegrationsTab() {
         <button className="btn ghost sm" onClick={() => api.integrations.openFolder()}><FolderOpen size={14} />Ordner der Verknüpfungen</button>
         <span className="hint mono" style={{ fontSize: 11 }}>{st.dir}</span>
       </div>
-      {st.error && <div className="hint" style={{ color: '#ff7b80' }}>Fehler: {st.error}</div>}
+      {st.error && <div className="hint" style={{ color: 'var(--danger)' }}>Fehler: {st.error}</div>}
     </>
   );
 }

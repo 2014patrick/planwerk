@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Search, Hash, NotebookText, FileText, CheckCircle2, CalendarCheck2, CalendarRange, Settings, Plus, Inbox, Tag, KanbanSquare, ListTodo, BookOpen, ShieldAlert, UserPlus, Archive, KeyRound, RotateCcw, Mail } from 'lucide-react';
+import { Search, Hash, NotebookText, FileText, CheckCircle2, CalendarCheck2, CalendarRange, Settings, Plus, Inbox, Tag, KanbanSquare, ListTodo, BookOpen, ShieldAlert, UserPlus, Archive, KeyRound, RotateCcw, Mail, Link2 } from 'lucide-react';
 import { useApp } from '../store.jsx';
 import { Modal } from './ui.jsx';
 import { TaskComposer } from './TaskBits.jsx';
@@ -92,18 +92,29 @@ export function Palette() {
   );
 }
 
+// Namen der Sphere-Apps für Hinweise («laut Link aus Mail»). Die Angabe stammt aus dem Link (nicht geprüft).
+const APP_NAMES = { mail: 'Mail', zenit: 'Zenit', folio: 'Folio', orbit: 'Orbit', bastion: 'Bastion', komma: 'Komma', 'sphere-office': 'Sphere Office' };
+
 export function QuickAddModal() {
   const { quickAdd, setQuickAdd, route, view, readOnly } = useApp();
   if (!quickAdd || !view || readOnly) return null;
   const projectId = quickAdd.projectId || (route.type === 'project' && view.projects[route.id] && !view.projects[route.id].archived ? route.id : undefined);
   const fromMail = quickAdd.source === 'mail' || !!quickAdd.file;
+  const fromLink = !!quickAdd.fromLink;
+  const sourceName = quickAdd.source ? APP_NAMES[quickAdd.source] || null : null;
+  const title = fromMail ? 'Aufgabe aus E-Mail' : fromLink ? 'Vorschlag für eine Aufgabe' : 'Schnell-Erfassung';
   return (
-    <Modal title={fromMail ? 'Aufgabe aus E-Mail' : 'Schnell-Erfassung'} onClose={() => setQuickAdd(null)} className="quickadd">
+    <Modal title={title} onClose={() => setQuickAdd(null)} className="quickadd">
       <div className="modal-body" style={{ paddingTop: 0 }}>
-        {fromMail && <div className="hint" style={{ marginBottom: 8 }}><Mail size={13} /> Prüfe Titel und Projekt – erst «Hinzufügen» legt die Aufgabe an.</div>}
+        {fromLink && (
+          <div className="hint link-hint" style={{ marginBottom: 8 }}>
+            {fromMail ? <Mail size={13} /> : <Link2 size={13} />} Vorschlag laut Link{sourceName ? ` aus ${sourceName}` : ''} – prüfe Titel und Projekt, angelegt wird erst mit «Hinzufügen».
+          </div>
+        )}
+        {!fromLink && fromMail && <div className="hint" style={{ marginBottom: 8 }}><Mail size={13} /> Prüfe Titel und Projekt – erst «Hinzufügen» legt die Aufgabe an.</div>}
         <TaskComposer projectId={projectId} showProjectPicker keepOpen={false} onClose={() => setQuickAdd(null)}
-          defaultDue={route.type === 'today' && !fromMail ? todayLocal() : null}
-          initial={quickAdd.title || quickAdd.description || quickAdd.file ? { title: quickAdd.title, description: quickAdd.description, file: quickAdd.file, literal: fromMail } : null} />
+          defaultDue={quickAdd.due || (route.type === 'today' && !fromMail && !fromLink ? todayLocal() : null)}
+          initial={quickAdd.title || quickAdd.description || quickAdd.file ? { title: quickAdd.title, description: quickAdd.description, file: quickAdd.file, literal: fromMail || fromLink } : null} />
         <div className="hint">Tipp: «morgen», «Freitag 9:00», «um 14.30», «p1», «#Projekt», «@Label», «jeden Montag» werden automatisch erkannt.</div>
       </div>
     </Modal>
@@ -131,7 +142,7 @@ export function JoinRequests() {
           <div className="sb-text"><b>{r.userName}</b><span>{r.deviceName} · IP {r.ip} · Rolle: {ROLE_LABELS[r.role]}</span></div>
         </div>
         <div className="hint" style={{ display: 'flex', gap: 8 }}>
-          <ShieldAlert size={16} color="var(--gold)" style={{ flexShrink: 0 }} />
+          <ShieldAlert size={16} color="var(--warn)" style={{ flexShrink: 0 }} />
           Lass die Anfrage nur zu, wenn du diese Person gerade eingeladen hast. Danach sieht sie nur, was du für sie freigibst.
           {activeWs !== 'local' && ' (Betrifft deinen lokalen Arbeitsbereich.)'}
         </div>
@@ -158,7 +169,7 @@ export function Onboarding({ onDone }) {
     setStep('recovery');
   };
   return (
-    <div className="onboard drag">
+    <div className="onboard drag" data-theme="dark">
       <div className="onboard-card no-drag">
         <span className="logo-mark lg" style={{ margin: '0 auto' }} />
         <h1>Willkommen bei Planwerk</h1>
@@ -180,7 +191,7 @@ export function Onboarding({ onDone }) {
         {step === 'recovery' && (
           <>
             <div className="hint" style={{ textAlign: 'left', margin: '6px 0 14px' }}>
-              <KeyRound size={14} color="var(--gold)" /> Ein Schritt noch: Mit einem Wiederherstellungsschlüssel kommst du auch nach einer Neuinstallation von Windows oder auf einem neuen PC wieder an deine Daten.
+              <KeyRound size={14} color="var(--gold-text)" /> Ein Schritt noch: Mit einem Wiederherstellungsschlüssel kommst du auch nach einer Neuinstallation von Windows oder auf einem neuen PC wieder an deine Daten.
             </div>
             <button className="btn primary lg block" onClick={() => setStep('setup')}>Wiederherstellungsschlüssel erstellen</button>
             <button className="btn ghost sm" style={{ marginTop: 10 }} onClick={done}>Später (Einstellungen → Daten & Sicherheit)</button>

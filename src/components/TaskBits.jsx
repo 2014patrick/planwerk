@@ -2,7 +2,7 @@ import { useMemo, useRef, useState } from 'react';
 import { CheckSquare, MessageSquare, AlignLeft, Flag, Calendar, Tag, Hash, GripVertical, Repeat, Inbox, Paperclip, Timer, Mail } from 'lucide-react';
 import { useApp } from '../store.jsx';
 import { Avatar, TaskCheck, DueBadge, DuePopover, PriorityPopover, LabelPopover, usePop } from './ui.jsx';
-import { COLORS, PRIORITY, parseQuickAdd, sortedProjects, inboxOf, formatDue, memberMap, REPEAT_LABELS, cls, blobUrl, formatMinutes } from '../util.js';
+import { COLORS, PRIORITY, parseQuickAdd, sortedProjects, inboxOf, formatDue, memberMap, REPEAT_LABELS, cls, blobUrl, formatMinutes, inkOn } from '../util.js';
 import { uploadFile } from '../files.js';
 
 export function useTaskActions() {
@@ -35,7 +35,7 @@ function Meta({ task, project, showProject, view, compact }) {
       {task.attachments && task.attachments.length > 0 && <span className="badge" title="Anhänge"><Paperclip size={13} />{task.attachments.length}</span>}
       {booked > 0 && <span className="badge" title="In Orbit gebucht"><Timer size={13} />{formatMinutes(booked)}</span>}
       {!compact && task.labels.map((lid) => view.labels[lid] && (
-        <span key={lid} className="badge" style={{ color: COLORS[view.labels[lid].color] }}><Tag size={12} />{view.labels[lid].name}</span>
+        <span key={lid} className="badge"><Tag size={12} color={COLORS[view.labels[lid].color]} />{view.labels[lid].name}</span>
       ))}
       {showProject && project && (
         <span className="proj-tag" style={{ marginLeft: 'auto' }}>
@@ -71,7 +71,7 @@ export function TaskCard({ task, project, provided, snapshot }) {
         {task.labels.length > 0 && (
           <div className="card-labels">
             {task.labels.map((lid) => view.labels[lid] && (
-              <span key={lid} className="card-label" style={{ background: COLORS[view.labels[lid].color] }}>{view.labels[lid].name}</span>
+              <span key={lid} className="card-label" style={{ background: COLORS[view.labels[lid].color], color: inkOn(COLORS[view.labels[lid].color]) }}>{view.labels[lid].name}</span>
             ))}
           </div>
         )}

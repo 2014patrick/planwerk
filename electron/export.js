@@ -10,7 +10,8 @@
  *   Datensatz 0: JSON { kind, version, workspace, hostCert, blobs: [id…] }
  *   Datensatz 1…n: je eine Datei: idLen(1) | id | mimeLen(1) | mime | Inhalt
  *   Letzter Datensatz: "ENDE" (erkennt abgeschnittene Dateien)
- * Format 1 (Planwerk 1.0) wird weiterhin gelesen.
+ * Format 1 (Planwerk 1.0) wird weiterhin gelesen – über den gemeinsamen Tresor-Kern
+ * (planwerkExportOpen). Format 2 gibt es nur in Planwerk (gestreamt, für grosse Sicherungen).
  */
 const fs = require('fs');
 const crypto = require('crypto');
@@ -66,9 +67,9 @@ function writeExport(file, { workspace, hostCert }, blobs, password) {
 
 /**
  * Liest eine Sicherung. onBlob(id, data, mime) wird pro Datei aufgerufen.
- * @returns {object} Kopf { workspace, hostCert, … }
+ * @returns {Promise<object>} Kopf { workspace, hostCert, … }
  */
-function readExport(file, password, onBlob = () => {}) {
+async function readExport(file, password, onBlob = () => {}) {
   const fd = fs.openSync(file, 'r');
   try {
     const size = fs.fstatSync(fd).size;
@@ -79,7 +80,7 @@ function readExport(file, password, onBlob = () => {}) {
       if (size > 512 * 1024 * 1024) throw new Error('Datei zu gross');
       const buf = Buffer.alloc(size);
       fs.readSync(fd, buf, 0, size, 0);
-      return exportDecrypt(buf, password);
+      return await exportDecrypt(buf, password);
     }
     if (first[4] !== 2) throw new Error('Unbekannte Sicherungsversion – bitte Planwerk aktualisieren.');
     const salt = first.subarray(5, 21);

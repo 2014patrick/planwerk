@@ -15,7 +15,7 @@ function sortTasks(a, b) {
 function Header({ icon: Icon, title, sub, children }) {
   return (
     <div className="page-head drag">
-      <div className="page-title"><Icon size={20} color="var(--gold)" />{title}{sub && <span className="page-sub">{sub}</span>}</div>
+      <div className="page-title"><Icon size={20} color="var(--gold-text)" />{title}{sub && <span className="page-sub">{sub}</span>}</div>
       <div className="head-actions">{children}</div>
     </div>
   );
@@ -48,7 +48,7 @@ export function TodayView() {
           {overdue.length > 0 && (
             <div className="lv-section">
               <div className="lv-section-head">
-                <h3 style={{ color: '#ff6b6f' }}>Überfällig <span className="count">{overdue.length}</span></h3>
+                <h3 style={{ color: 'var(--danger)' }}>Überfällig <span className="count">{overdue.length}</span></h3>
                 {!readOnly && <button className="btn ghost sm" onClick={reschedule}><ArrowRight size={14} />Auf heute verschieben</button>}
               </div>
               {overdue.map((x) => <TaskRow key={x.task.id} task={x.task} project={x.project} showProject />)}
@@ -93,7 +93,7 @@ export function UpcomingView() {
         <div className="list-view">
           {groups.overdue.length > 0 && (
             <div className="lv-section">
-              <div className="day-head"><h3 style={{ color: '#ff6b6f' }}>Überfällig</h3><span className="hint">{groups.overdue.length}</span></div>
+              <div className="day-head"><h3 style={{ color: 'var(--danger)' }}>Überfällig</h3><span className="hint">{groups.overdue.length}</span></div>
               {groups.overdue.map((x) => <TaskRow key={x.task.id} task={x.task} project={x.project} showProject />)}
             </div>
           )}

@@ -89,7 +89,7 @@ export function RecoveryKeySetup({ onDone, onCancel, renew = false }) {
                 </label>
               ))}
             </div>
-            {err && <div className="hint" style={{ color: '#ff7b80', marginTop: 8 }}>{err}</div>}
+            {err && <div className="hint" style={{ color: 'var(--danger)', marginTop: 8 }}>{err}</div>}
             <button className="btn ghost sm" style={{ marginTop: 8 }} onClick={() => { setStep(1); setAnswers({}); setErr(''); }}>Schlüssel nochmals anzeigen</button>
           </>
         )}
@@ -139,7 +139,7 @@ export function RestoreDialog({ onClose, preset = null }) {
             <div className="hint" style={{ marginBottom: 12 }}>Hole deine Daten von einem alten PC oder aus einer automatischen Sicherung. Du brauchst dafür den Wiederherstellungsschlüssel. Der aktuelle Stand wird nicht gelöscht, sondern beiseitegelegt.</div>
             {siblings.map((s) => (
               <button key={s.path} className="side-btn" style={{ padding: 12, marginBottom: 8 }} onClick={() => describe(s.path)}>
-                <Laptop size={18} color="var(--gold)" /><span><b style={{ display: 'block', color: 'var(--text)' }}>{s.name}</b><span className="hint">Datenordner eines anderen PCs im Planwerk-Ordner</span></span>
+                <Laptop size={18} color="var(--gold-text)" /><span><b style={{ display: 'block', color: 'var(--text)' }}>{s.name}</b><span className="hint">Datenordner eines anderen PCs im Planwerk-Ordner</span></span>
               </button>
             ))}
             <button className="side-btn" style={{ padding: 12, marginBottom: 8 }} onClick={() => pick('folder')}>
@@ -163,7 +163,7 @@ export function RestoreDialog({ onClose, preset = null }) {
             {src.needs === 'password' && <div className="hint" style={{ marginTop: 12 }}>Passwort-Sicherungen öffnest du unter «Sicherung wiederherstellen».</div>}
           </>
         )}
-        {err && <div className="hint" style={{ color: '#ff7b80', marginTop: 10 }}>{err}</div>}
+        {err && <div className="hint" style={{ color: 'var(--danger)', marginTop: 10 }}>{err}</div>}
       </div>
     </Modal>
   );
@@ -184,8 +184,8 @@ export function LockedScreen() {
     setBusy(false);
   };
   return (
-    <div className="onboard drag">
-      <div className="onboard-card no-drag" style={{ maxWidth: 560, textAlign: 'left' }}>
+    <div className="onboard drag" data-theme="dark">
+      <div className="onboard-card no-drag" style={{ width: 560, maxWidth: 'calc(100vw - 32px)', textAlign: 'left' }}>
         <span className="logo-mark lg" style={{ margin: '0 auto 8px' }} />
         <h1 style={{ textAlign: 'center' }}>Daten können nicht geöffnet werden</h1>
         <p>{l.reason === 'key'
@@ -206,7 +206,7 @@ export function LockedScreen() {
         ) : (
           <div className="hint" style={{ marginTop: 12 }}>Für diesen Ordner wurde kein Wiederherstellungsschlüssel eingerichtet. Öffne die Daten auf dem ursprünglichen PC und exportiere dort eine Sicherung.</div>
         )}
-        {err && <div className="hint" style={{ color: '#ff7b80', marginTop: 10 }}>{err}</div>}
+        {err && <div className="hint" style={{ color: 'var(--danger)', marginTop: 10 }}>{err}</div>}
         <div className={cls('row')} style={{ marginTop: 18, justifyContent: 'space-between' }}>
           <button className="btn ghost sm" onClick={() => setRestore(true)}><RotateCcw size={14} />Aus Sicherung / anderem Ordner</button>
           <button className="btn ghost sm" onClick={() => api.recovery.fresh().then((ok) => ok && refreshInfo())}>Neu beginnen</button>

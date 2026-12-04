@@ -8,7 +8,7 @@ import {
 import { useApp } from '../store.jsx';
 import { Popover, MenuItem, Modal, Avatar, Swatches, usePop, Empty } from './ui.jsx';
 import { TaskCard, TaskRow, TaskComposer, realDropIndex, moveTaskLocal } from './TaskBits.jsx';
-import { COLORS, BACKGROUNDS, ROLE_LABELS, relTime, todayStr, addDays, memberMap, cls } from '../util.js';
+import { COLORS, BACKGROUNDS, ROLE_LABELS, relTime, todayStr, addDays, memberMap, cls, inkOn } from '../util.js';
 
 function useFilter() {
   const [f, setF] = useState({ labels: [], members: [], due: null });
@@ -60,7 +60,7 @@ export default function ProjectView({ projectId }) {
       {board && <div className={cls('board-bg', `bg-${project.background}`)} />}
       <div className={cls('page-head drag', board && 'transparent')}>
         <div className="page-title">
-          {project.inbox ? <Inbox size={20} color="var(--gold)" /> : <Hash size={20} color={COLORS[project.color]} />}
+          {project.inbox ? <Inbox size={20} color="var(--gold-text)" /> : <Hash size={20} color={COLORS[project.color]} />}
           {editTitle !== null ? (
             <input className="title-edit no-drag" autoFocus value={editTitle} maxLength={120} onChange={(e) => setEditTitle(e.target.value)} onBlur={saveTitle}
               onKeyDown={(e) => { if (e.key === 'Enter') saveTitle(); if (e.key === 'Escape') setEditTitle(null); }} />
@@ -106,7 +106,7 @@ export default function ProjectView({ projectId }) {
 
       {filter.active > 0 && (
         <div className="filter-bar" style={board ? undefined : { paddingTop: 10 }}>
-          {filter.f.labels.map((l) => view.labels[l] && <span key={l} className="chip label" style={{ background: COLORS[view.labels[l].color] }}>{view.labels[l].name}</span>)}
+          {filter.f.labels.map((l) => view.labels[l] && <span key={l} className="chip label" style={{ background: COLORS[view.labels[l].color], color: inkOn(COLORS[view.labels[l].color]) }}>{view.labels[l].name}</span>)}
           {filter.f.members.map((m) => members[m] && <span key={m} className="chip">{members[m].name}</span>)}
           {filter.f.due && <span className="chip">{{ overdue: 'Überfällig', today: 'Heute', week: 'Nächste 7 Tage', none: 'Ohne Datum' }[filter.f.due]}</span>}
           <button className="btn ghost sm" onClick={() => filter.setF({ labels: [], members: [], due: null })}><X size={14} />Zurücksetzen</button>
@@ -456,8 +456,8 @@ export function ShareDialog({ kind, item, onClose }) {
     onClose();
   };
   const opt = (m, Icon, title, text) => (
-    <button className={cls('side-btn')} style={{ padding: 12, marginBottom: 8, borderColor: mode === m ? 'var(--gold)' : undefined, background: mode === m ? 'var(--gold-soft)' : undefined }} onClick={() => setMode(m)}>
-      <Icon size={18} color={mode === m ? 'var(--gold)' : undefined} />
+    <button className={cls('side-btn')} style={{ padding: 12, marginBottom: 8, borderColor: mode === m ? 'var(--gold-text)' : undefined, background: mode === m ? 'var(--gold-soft)' : undefined }} onClick={() => setMode(m)}>
+      <Icon size={18} color={mode === m ? 'var(--gold-text)' : undefined} />
       <span><b style={{ display: 'block', color: 'var(--text)' }}>{title}</b><span className="hint">{text}</span></span>
     </button>
   );

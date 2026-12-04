@@ -11,7 +11,7 @@
  */
 const fs = require('fs');
 const path = require('path');
-const { encryptJson, decryptJson, writeAtomic } = require('./secure-file');
+const { decryptJson, writeJson } = require('./secure-file');
 const { BlobStore } = require('./blobs');
 const { Y, toB64, fromB64 } = require('./ydoc');
 
@@ -49,7 +49,7 @@ class RemoteCache {
     if (!this.pendingView) return;
     const view = this.pendingView;
     this.pendingView = null;
-    try { writeAtomic(path.join(this.dir, 'view.sbx'), encryptJson({ savedAt: Date.now(), view }, this.key, this.aad('view'))); } catch { /* best effort */ }
+    try { writeJson(path.join(this.dir, 'view.sbx'), { savedAt: Date.now(), view }, this.key, this.aad('view')); } catch { /* best effort */ }
   }
 
   noteFile(noteId) {
@@ -95,7 +95,7 @@ class RemoteCache {
     const v = this.pendingNotes.get(noteId);
     if (!v) return;
     this.pendingNotes.delete(noteId);
-    try { writeAtomic(this.noteFile(noteId), encryptJson(v, this.key, this.aad(`n:${noteId}`))); } catch { /* best effort */ }
+    try { writeJson(this.noteFile(noteId), v, this.key, this.aad(`n:${noteId}`)); } catch { /* best effort */ }
   }
 
   dropNote(noteId) {

@@ -16,14 +16,16 @@
  *
  * Alle Dateien: AES-256-GCM, die Zusatzdaten (AAD) enthalten den Dateinamen –
  * eine Datei kann nicht unbemerkt gegen eine andere ausgetauscht werden.
+ * Formate und Verschlüsselung kommen aus dem gemeinsamen Tresor-Kern (vendor/sphere-core,
+ * byte-gleich wie bis Planwerk 1.2); jede geschriebene Datei wird zurückgelesen und geprüft.
  */
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { encryptJson, decryptJson, writeAtomic } = require('./secure-file');
+const V = require('../vendor/sphere-core/electron/vault/index.cjs');
+const { decryptJson, writeAtomic, writeJson } = require('./secure-file');
 
 const ID_RE = /^[A-Za-z0-9_-]{1,40}$/;
-const BUNDLE_MAGIC = Buffer.from('PLWS');
 
 const sha = (s) => crypto.createHash('sha256').update(s).digest('base64');
 
@@ -51,6 +53,8 @@ class WorkspaceStorage {
     this.timer = null;
     this.warnings = [];
     this.lastBackupDay = null;
+    this.journalLeft = false;
+    this.lastError = null;
   }
 
   // ------------------------------------------------------------ Pfade --
@@ -81,13 +85,13 @@ class WorkspaceStorage {
   /**
    * @param {() => object} createFresh       neuer Arbeitsbereich
    * @param {(data) => void} [migrate]       Umbau alter Daten (vor dem ersten Speichern)
-   * @returns {{data: object, legacy: boolean, fresh: boolean}}
+   * @returns {Promise<{data: object, legacy: boolean, fresh: boolean}>}
    */
-  load(createFresh, migrate = () => {}) {
+  async load(createFresh, migrate = () => {}) {
     fs.mkdirSync(this.dir, { recursive: true });
     this.cleanupTemp();
     if (fs.existsSync(this.coreFile)) {
-      this.data = this.loadSplit();
+      this.data = await this.loadSplit();
       return { data: this.data, legacy: false, fresh: false };
     }
     if (fs.existsSync(this.legacyFile)) {
@@ -118,14 +122,14 @@ class WorkspaceStorage {
     return decryptJson(fs.readFileSync(file), this.key, aad);
   }
 
-  loadSplit() {
+  async loadSplit() {
     let core;
     try {
       core = this.read('core');
     } catch (e) {
       // Falscher Schlüssel oder beschädigte Datei? Wenn andere Dateien lesbar sind, ist nur core.sbx kaputt.
       if (!this.anyEntityReadable()) throw Object.assign(new Error('Die Daten lassen sich mit diesem Schlüssel nicht öffnen.'), { code: 'KEY' });
-      core = this.recoverFromBackup('core');
+      core = await this.recoverFromBackup('core');
       if (!core) throw new Error('Die Hauptdatei ist beschädigt und es gibt keine lesbare Sicherung.');
       this.quarantine(this.coreFile);
       this.warnings.push('Die Hauptdatei war beschädigt und wurde aus der letzten Sicherung wiederhergestellt.');
@@ -142,7 +146,7 @@ class WorkspaceStorage {
         try {
           target[id] = this.read(k);
         } catch {
-          const restored = this.recoverFromBackup(k);
+          const restored = await this.recoverFromBackup(k);
           this.quarantine(path.join(this.dir, kind, f));
           if (restored) {
             target[id] = restored;
@@ -198,10 +202,10 @@ class WorkspaceStorage {
     } catch { /* egal */ }
   }
 
-  recoverFromBackup(k) {
+  async recoverFromBackup(k) {
     for (const file of this.listBackups()) {
       try {
-        const { data } = readBundle(file, { key: this.key });
+        const { data } = await readBundle(file, { key: this.key });
         if (k === 'core') return coreOf(data);
         const v = (k[0] === 'p' ? data.projects : data.notes)[k.slice(2)];
         if (v) return v;
@@ -230,7 +234,12 @@ class WorkspaceStorage {
 
   schedule(delay = 400) {
     if (this.timer) return;
-    this.timer = setTimeout(() => { this.timer = null; this.flush(); }, delay);
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      // Ein Fehler beim Schreiben darf den Hauptprozess nicht beenden: die betroffenen Dateien bleiben vorgemerkt
+      // und werden beim nächsten Speichern (spätestens beim Abgleich alle 10 Minuten bzw. beim Beenden) nachgeholt.
+      try { this.flush(); } catch (e) { this.lastError = e; console.error('Speichern:', e.message); }
+    }, delay);
   }
 
   writeAll() {
@@ -255,19 +264,35 @@ class WorkspaceStorage {
     if (!entries.length) return 0;
     // Kern immer zuletzt: Neue Projekte/Notizen liegen schon auf der Platte, bevor er auf sie verweist.
     entries.sort((a, b) => (a.k === 'core') - (b.k === 'core'));
-    const multi = entries.length > 1;
-    if (multi) writeAtomic(this.journalFile, encryptJson({ at: Date.now(), entries: entries.map(({ k, v }) => ({ k, v })) }, this.key, 'journal'));
-    for (const e of entries) {
-      const { file, aad } = this.fileFor(e.k);
-      if (e.v === null) {
-        fs.rmSync(file, { force: true });
-        this.hashes.delete(e.k);
-      } else {
-        writeAtomic(file, encryptJson(e.v, this.key, aad));
-        this.hashes.set(e.k, e.h);
+    // Liegt noch ein Journal eines abgebrochenen Speicherns (Fehler beim Schreiben) da, wird es jetzt ersetzt und danach
+    // entfernt – sonst holte der nächste Start alte Stände daraus nach.
+    const multi = entries.length > 1 || this.journalLeft;
+    let done = 0;
+    try {
+      if (multi) {
+        writeJson(this.journalFile, { at: Date.now(), entries: entries.map(({ k, v }) => ({ k, v })) }, this.key, 'journal');
+        this.journalLeft = true;
       }
+      for (const e of entries) {
+        const { file, aad } = this.fileFor(e.k);
+        if (e.v === null) {
+          fs.rmSync(file, { force: true });
+          this.hashes.delete(e.k);
+        } else {
+          writeJson(file, e.v, this.key, aad);
+          this.hashes.set(e.k, e.h);
+        }
+        done++;
+      }
+    } catch (err) {
+      // Nicht Geschriebenes bleibt vorgemerkt (ein liegengebliebenes Journal holt der nächste Start nach).
+      for (const e of entries.slice(done)) this.dirty.add(e.k);
+      throw err;
     }
-    if (multi) fs.rmSync(this.journalFile, { force: true });
+    if (multi) {
+      fs.rmSync(this.journalFile, { force: true });
+      this.journalLeft = false;
+    }
     this.backupDaily();
     return entries.length;
   }
@@ -317,7 +342,7 @@ class WorkspaceStorage {
     const target = path.join(this.backupDir, `planwerk-${day}.sbk`);
     try {
       if (!force && fs.existsSync(target)) { this.lastBackupDay = day; return null; }
-      writeAtomic(target, writeBundle(this.data, { key: this.key, recovery: this.recoveryWrap() }));
+      writeAtomic(target, writeBundle(this.data, { key: this.key, recovery: this.recoveryWrap() }), (b) => checkBundle(b, this.key));
       this.lastBackupDay = day;
       this.pruneBackups();
       return target;
@@ -345,45 +370,34 @@ class WorkspaceStorage {
  * Der Kopf enthält die mit dem Wiederherstellungsschlüssel eingepackte Kopie
  * des Datenschlüssels – damit lässt sich jede Sicherung auch auf einem neuen
  * PC öffnen. Der Kopf ist über die AAD an den Inhalt gebunden.
+ * Schreiben und Lesen: Tresor-Kern (planwerkBundleWrite/-Header/-Read).
  */
 function writeBundle(data, { key, recovery = null }) {
-  const header = Buffer.from(JSON.stringify({
-    v: 1, app: 'planwerk', createdAt: Date.now(), recovery,
-    counts: { projects: Object.keys(data.projects || {}).length, notes: Object.keys(data.notes || {}).length },
-    name: data.name,
-  }), 'utf8');
-  const len = Buffer.alloc(4);
-  len.writeUInt32BE(header.length);
-  const iv = crypto.randomBytes(12);
-  const c = crypto.createCipheriv('aes-256-gcm', key, iv);
-  c.setAAD(Buffer.concat([Buffer.from('planwerk:bundle:'), crypto.createHash('sha256').update(header).digest()]));
-  const ct = Buffer.concat([c.update(Buffer.from(JSON.stringify(data), 'utf8')), c.final()]);
-  return Buffer.concat([BUNDLE_MAGIC, Buffer.from([1]), len, header, iv, c.getAuthTag(), ct]);
+  return V.planwerkBundleWrite(data, { key, recovery });
 }
 
 function readBundleHeader(buf) {
-  if (buf.length < 9 || !buf.subarray(0, 4).equals(BUNDLE_MAGIC) || buf[4] !== 1) throw new Error('Datei ist keine Planwerk-Sicherung');
-  const hl = buf.readUInt32BE(5);
-  if (hl > 64 * 1024 || 9 + hl + 28 > buf.length) throw new Error('Sicherung ist beschädigt');
-  const headerBytes = buf.subarray(9, 9 + hl);
-  return { header: JSON.parse(headerBytes.toString('utf8')), headerBytes, rest: buf.subarray(9 + hl) };
+  return V.planwerkBundleHeader(buf);
+}
+
+/**
+ * Gegenprobe nach dem Schreiben einer Sicherung (synchron): Kopf lesbar und Inhalt mit dem
+ * Datenschlüssel entschlüsselbar. AAD wie im Kern: «planwerk:bundle:» + SHA-256(Kopf).
+ */
+function checkBundle(buf, key) {
+  const { headerBytes, rest } = V.planwerkBundleHeader(buf);
+  const aad = Buffer.concat([Buffer.from('planwerk:bundle:'), crypto.createHash('sha256').update(headerBytes).digest()]);
+  V.openJson(key, rest, { aad, what: 'Sicherung' });
 }
 
 /**
  * Liest ein Bündel – entweder mit dem Datenschlüssel (key) oder über eine
- * Funktion, die aus dem Kopf (recovery) den Schlüssel gewinnt.
+ * Funktion, die aus dem Kopf (recovery) den Schlüssel gewinnt (darf async sein).
+ * @returns {Promise<{ header: object, data: object, key: Buffer }>}
  */
-function readBundle(fileOrBuf, { key = null, unlock = null }) {
+async function readBundle(fileOrBuf, { key = null, unlock = null }) {
   const buf = Buffer.isBuffer(fileOrBuf) ? fileOrBuf : fs.readFileSync(fileOrBuf);
-  const { header, headerBytes, rest } = readBundleHeader(buf);
-  const k = key || (unlock && unlock(header));
-  if (!k) throw new Error('Kein Schlüssel');
-  const d = crypto.createDecipheriv('aes-256-gcm', k, rest.subarray(0, 12));
-  d.setAAD(Buffer.concat([Buffer.from('planwerk:bundle:'), crypto.createHash('sha256').update(headerBytes).digest()]));
-  d.setAuthTag(rest.subarray(12, 28));
-  let plain;
-  try { plain = Buffer.concat([d.update(rest.subarray(28)), d.final()]); } catch { throw new Error('Die Sicherung passt nicht zu diesem Schlüssel oder ist beschädigt.'); }
-  return { header, data: JSON.parse(plain.toString('utf8')), key: k };
+  return V.planwerkBundleRead(buf, { key, unlock });
 }
 
 /** Liest den Arbeitsbereich aus einem fremden Datenordner (z. B. alter PC) mit bekanntem Schlüssel. */
@@ -416,4 +430,4 @@ function readFolder(dir, key) {
   throw new Error('In diesem Ordner liegen keine Planwerk-Daten.');
 }
 
-module.exports = { WorkspaceStorage, writeBundle, readBundle, readBundleHeader, readFolder, coreOf };
+module.exports = { WorkspaceStorage, writeBundle, readBundle, readBundleHeader, checkBundle, readFolder, coreOf };

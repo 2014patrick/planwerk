@@ -9,8 +9,13 @@ files:
   - dist/renderer/**
   - build/icon.png
   - package.json
-  # Gemeinsamer Update-Kern (nur der Code – Prüfskripte und SPHERE-CORE.json gehören nicht ins Paket)
+  # Gemeinsamer Kern (nur der Code – Prüfskripte und SPHERE-CORE.json gehören nicht ins Paket):
+  # Updates, Tresor, Verbund; aus der Design-Grundlage nur tokens.cjs (Fensterfarben im Hauptprozess).
+  # tokens.css und die App-Leiste bündelt Vite in die Oberfläche (dist/renderer).
   - vendor/sphere-core/electron/update/**
+  - vendor/sphere-core/electron/vault/**
+  - vendor/sphere-core/electron/suite/**
+  - vendor/sphere-core/design/tokens.cjs
   - "!**/*.map"
 asar: true
 electronLanguages:
@@ -68,3 +73,5 @@ nsis:
   differentialPackage: false
   installerIcon: build/icon.ico
   uninstallerIcon: build/icon.ico
+  # Deinstallation: Link-Protokoll «planwerk://» nur entfernen, wenn es auf diese Installation zeigt
+  include: build/installer.nsh

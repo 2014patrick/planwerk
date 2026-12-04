@@ -3,13 +3,13 @@ import { createPortal } from 'react-dom';
 import {
   X, AlignLeft, CheckSquare, MessageSquare, Activity, Tag, Users, Calendar, Flag, Palette, MoveRight, Copy, Trash2,
   CheckCircle2, Circle, Plus, Repeat, Hash, Inbox, Paperclip, FileText, Download, ExternalLink, Image as ImageIcon,
-  ShieldAlert, RefreshCw, ListPlus, Timer, Pencil,
+  ShieldAlert, RefreshCw, ListPlus, Timer, Pencil, CalendarPlus,
 } from 'lucide-react';
 import { useApp } from '../store.jsx';
 import { Avatar, DuePopover, PriorityPopover, LabelPopover, MemberPopover, Popover, Swatches, usePop, MenuItem } from './ui.jsx';
 import {
   COLORS, PRIORITY, REPEAT_LABELS, formatDue, relTime, dateTime, memberMap, sortedProjects, inboxOf, dueClass, cls,
-  formatBytes, formatMinutes, IMAGE_TYPES, blobUrl,
+  formatBytes, formatMinutes, IMAGE_TYPES, blobUrl, inkOn,
 } from '../util.js';
 import { uploadFile } from '../files.js';
 
@@ -43,7 +43,30 @@ export default function TaskModal() {
 }
 
 function TaskDetail({ project, task, onClose }) {
-  const { view, op, readOnly, toast, deleteTask, orbitTimes, activeWs } = useApp();
+  const { view, op, readOnly, toast, deleteTask, orbitTimes, activeWs, api } = useApp();
+  const [zenitBusy, setZenitBusy] = useState(false);
+  // «Termin in Zenit»: Zenit öffnet einen vorausgefüllten Termin – gespeichert wird erst dort (Verbund der Sphere-Apps)
+  const terminInZenit = async () => {
+    if (zenitBusy) return;
+    setZenitBusy(true);
+    try {
+      const r = await api.verbund.termin(activeWs, project.id, task.id);
+      if (r && r.ok) toast('Zenit ist geöffnet – prüfe den Termin und speichere ihn dort.', 'success');
+      else if (r && (r.grund === 'nicht-installiert' || r.grund === 'zu-alt')) {
+        toast(r.meldung, 'warn', {
+          action: {
+            label: r.grund === 'zu-alt' ? 'Zenit aktualisieren' : 'Installieren',
+            run: () => { if (window.sphereVerbund) window.sphereVerbund.installieren('zenit').catch(() => {}); },
+          },
+        });
+      } else if (r && r.grund === 'abgelehnt') toast(r.meldung, 'info');
+      else toast((r && r.meldung) || 'Zenit konnte nicht geöffnet werden.', 'error');
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      setZenitBusy(false);
+    }
+  };
   const [dragOver, setDragOver] = useState(false);
   const members = memberMap(view);
   const [title, setTitle] = useState(task.title);
@@ -106,7 +129,7 @@ function TaskDetail({ project, task, onClose }) {
           <div className="tm-where">
             in {project.inbox ? <><Inbox size={13} /> Eingang</> : <><Hash size={13} color={COLORS[project.color]} /> {project.title}</>}
             {section && section.title && <> · Liste <b style={{ color: 'var(--text-2)' }}>{section.title}</b></>}
-            {task.done && <span className="chip" style={{ background: 'rgba(48,164,108,.15)', color: '#48c78e' }}>Erledigt</span>}
+            {task.done && <span className="chip" style={{ background: 'var(--success-soft)', color: 'var(--success)' }}>Erledigt</span>}
           </div>
 
           <div className="tm-props">
@@ -127,7 +150,7 @@ function TaskDetail({ project, task, onClose }) {
             <div className="tm-prop">
               <span className="label">Labels</span>
               <div className="row wrap">
-                {task.labels.map((l) => view.labels[l] && <span key={l} className="chip label" style={{ background: COLORS[view.labels[l].color] }}>{view.labels[l].name}</span>)}
+                {task.labels.map((l) => view.labels[l] && <span key={l} className="chip label" style={{ background: COLORS[view.labels[l].color], color: inkOn(COLORS[view.labels[l].color]) }}>{view.labels[l].name}</span>)}
                 {!readOnly && <button className="btn sm" onClick={pops.labels.open}><Plus size={14} />{task.labels.length ? '' : 'Label'}</button>}
               </div>
             </div>
@@ -258,7 +281,7 @@ function TaskDetail({ project, task, onClose }) {
         <div className="tm-side">
           {!readOnly && (
             <>
-              <button className="btn block" style={{ marginBottom: 6, ...(task.done ? {} : { background: 'rgba(48,164,108,.14)', borderColor: 'rgba(48,164,108,.45)', color: '#48c78e' }) }} onClick={toggleDone}>
+              <button className="btn block" style={{ marginBottom: 6, ...(task.done ? {} : { background: 'var(--success-soft)', borderColor: 'var(--success)', color: 'var(--success)' }) }} onClick={toggleDone}>
                 {task.done ? <Circle size={16} /> : <CheckCircle2 size={16} />}{task.done ? 'Wieder öffnen' : 'Als erledigt markieren'}
               </button>
               <div className="side-label">Zur Karte hinzufügen</div>
@@ -278,6 +301,11 @@ function TaskDetail({ project, task, onClose }) {
             </>
           )}
           {readOnly && <div className="hint">Du hast nur Leserechte für diesen Arbeitsbereich.</div>}
+          <div className="side-label">Sphere-Apps</div>
+          <button className="side-btn" onClick={terminInZenit} disabled={zenitBusy}
+            title={task.due ? 'Als Termin in Zenit vorschlagen – gespeichert wird erst dort' : 'Als Termin in Zenit vorschlagen (ohne Fälligkeit: Datum in Zenit wählen)'}>
+            <CalendarPlus size={15} />Termin in Zenit
+          </button>
         </div>
       </div>
 

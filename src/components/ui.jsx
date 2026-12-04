@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, X, AlertTriangle, CheckCircle2, Info, Flag, Calendar, Tag, Plus, Repeat, Sun, Sunrise, CalendarDays, Ban } from 'lucide-react';
+import { Check, X, AlertTriangle, CheckCircle2, CircleX, Info, Flag, Calendar, Tag, Plus, Repeat, Sun, Sunrise, CalendarDays, Ban } from 'lucide-react';
 import { useApp } from '../store.jsx';
-import { COLORS, COLOR_NAMES, PRIORITY, REPEAT_LABELS, initials, todayStr, addDays, parseDate, toDateStr, formatDue, cls } from '../util.js';
+import { COLORS, COLOR_NAMES, PRIORITY, REPEAT_LABELS, initials, inkOn, todayStr, addDays, parseDate, toDateStr, formatDue, cls } from '../util.js';
 
 export function Modal({ title, onClose, children, footer, className = '', wide = false, hideHead = false, closable = true }) {
   useEffect(() => {
@@ -83,8 +83,9 @@ export function MenuItem({ icon: Icon, children, onClick, danger, checked, kb })
 
 export function Avatar({ member, size = '', presence = false }) {
   const m = member || { name: '?', color: 'grau' };
+  const bg = COLORS[m.color] || COLORS.grau;
   return (
-    <span className={cls('avatar', size)} style={{ background: COLORS[m.color] || COLORS.grau }} title={m.name}>
+    <span className={cls('avatar', size)} style={{ background: bg, color: inkOn(bg) }} title={m.name}>
       {initials(m.name)}
       {presence && m.online && <span className="presence" />}
     </span>
@@ -130,8 +131,8 @@ export function Toasts() {
   return createPortal(
     <div className="toasts">
       {toasts.map((t) => (
-        <div key={t.id} className={cls('toast', t.kind)}>
-          {t.kind === 'error' ? <AlertTriangle size={16} /> : t.kind === 'success' ? <CheckCircle2 size={16} /> : <Info size={16} />}
+        <div key={t.id} className={cls('toast', t.kind)} role={t.kind === 'error' ? 'alert' : 'status'}>
+          {t.kind === 'error' ? <CircleX size={16} /> : t.kind === 'warn' ? <AlertTriangle size={16} /> : t.kind === 'success' ? <CheckCircle2 size={16} /> : <Info size={16} />}
           <span style={{ flex: 1 }}>{t.text}</span>
           {t.action && (
             <button className="toast-action" onClick={() => { dismissToast(t.id); t.action.run(); }}>{t.action.label}</button>
