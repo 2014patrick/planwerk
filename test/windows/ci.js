@@ -283,14 +283,19 @@ async function step(name, fn) {
       console.log(JSON.stringify(a));
       assert.deepStrictEqual(a.map((x) => [x.type, x.title, x.source, x.due]), [['task', 'Aus dem Browser', 'mail', '2026-12-24']], 'Link nicht richtig übernommen');
       assert.strictEqual(exited, null, 'die erste Planwerk hat sich beendet');
-      // Beenden über das Schliessen des Fensters (WM_CLOSE, wie beim Abmelden) – danach darf nichts übrig bleiben
+      // «Beenden» wie im Infobereich (Fenster verborgen, Symbol im Infobereich): derselbe Weg wie das Menü dort.
+      // Danach darf kein Planwerk-Prozess übrig bleiben (Lehre aus Mail 1.1.0: ein zweites app.quit() im falschen
+      // Moment liess den Prozess ohne Fenster weiterlaufen).
       const t0 = Date.now();
-      spawnSync(path.join(SYS32, 'taskkill.exe'), ['/PID', String(p.pid)], { windowsHide: true, encoding: 'utf8' });
+      fs.writeFileSync(path.join(dir, 'beenden'), '');
       try { await waitFor(() => exited !== null, 30000, 'Beenden'); } catch { /* unten gemeldet */ }
-      console.log(`Beenden: ${exited !== null ? `Code ${exited} nach ${Date.now() - t0} ms` : 'nicht beendet'}`);
-      await sleep(3000);
+      console.log(`Beenden: ${exited !== null ? `Code ${exited} nach ${Date.now() - t0} ms` : 'nicht beendet'} ${JSON.stringify((read() || {}).beenden || null)}`);
+      // Hilfsprozesse von Electron dürfen sich noch kurz beenden – danach muss alles weg sein
+      try { await waitFor(() => planwerkProzesse().length === 0, 15000, 'Hilfsprozesse'); } catch { /* unten gemeldet */ }
       const rest = planwerkProzesse();
-      assert.ok(exited !== null, 'Planwerk hat sich auf WM_CLOSE nicht beendet');
+      const b = (read() || {}).beenden;
+      assert.ok(b && b.infobereich === true && Array.isArray(b.fenster) && b.fenster.every((v) => v === false), `Planwerk lief nicht verborgen im Infobereich: ${JSON.stringify(b)}`);
+      assert.strictEqual(exited, 0, `Planwerk hat sich nicht sauber beendet (Code ${exited})`);
       assert.deepStrictEqual(rest, [], `Planwerk-Prozesse übrig: ${rest.join(' | ')}`);
     } finally {
       if (exited === null) try { p.kill(); } catch { /* egal */ }

@@ -76,7 +76,9 @@ const UPDATE_TEST = SELFTEST === null ? upd.updateTestRequest() : null;
 // startet unsichtbar mit leerem Datenordner neben der Ergebnisdatei (nie mit echten Daten, ohne Update-Prüfung),
 // meldet sich im Verbund an (Anmeldedatei, Link-Protokoll) und schreibt das Ergebnis sowie jede empfangene Absicht
 // dorthin. PLANWERK_VERBUND_TEST_STARTEN=<App-ID>: diese App über den Verbund starten (Rückfragen werden abgelehnt
-// und nur vermerkt). Andere Apps bekommen diese Variablen nie (der Verbund entfernt PLANWERK_* beim Starten).
+// und nur vermerkt). Legt der Test die Datei «beenden» neben die Ergebnisdatei, beendet sich Planwerk wie über
+// «Beenden» im Infobereich (Fenster verborgen). Andere Apps bekommen diese Variablen nie (der Verbund entfernt
+// PLANWERK_* beim Starten).
 const VERBUND_TEST = (() => {
   const out = process.env.PLANWERK_VERBUND_TEST_OUT;
   if (SELFTEST !== null || UPDATE_TEST || !app.isPackaged || typeof out !== 'string' || !path.isAbsolute(out)) return null;
@@ -1424,6 +1426,15 @@ async function runVerbundTest(vs) {
   } catch (e) { r.liste = { fehler: e.message }; }
   r.bereit = true;
   verbundTestMelden(r);
+  // Beenden wie «Beenden» im Infobereich (gleicher Weg: quitApp), sobald der Test die Datei «beenden» anlegt
+  const stopFile = path.join(path.dirname(VERBUND_TEST.out), 'beenden');
+  const watch = setInterval(() => {
+    if (!fs.existsSync(stopFile)) return;
+    clearInterval(watch);
+    verbundTestMelden({ beenden: { at: Date.now(), fenster: BrowserWindow.getAllWindows().map((w) => w.isVisible()), infobereich: !!tray } });
+    quitApp({ explicit: true });
+  }, 250);
+  watch.unref();
   // Notbremse: spätestens nach 5 Minuten beenden (der Test beendet Planwerk normalerweise selbst)
   setTimeout(() => quitApp({ explicit: true }), 5 * 60 * 1000).unref();
 }
