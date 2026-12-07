@@ -1,6 +1,6 @@
 {
   "name": "sphere-app-leiste",
-  "version": "1.1.0",
+  "version": "1.1.4",
   "private": true,
   "description": "App-Leiste der Sphere-Apps (Web Component / DOM-Modul, ohne Framework)",
   "type": "module",

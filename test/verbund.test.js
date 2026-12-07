@@ -179,7 +179,7 @@ test('Einbau: Anmeldung mit aufgabe/oeffnen, Protokoll über den Verbund, keine 
 
 test('Paket: Kern-Teile im files-Eintrag, Prüfskript erkennt verbotene Dateien', () => {
   const yml = fs.readFileSync(path.join(ROOT, 'electron-builder.yml'), 'utf8').replace(/\r\n/g, '\n'); // Windows-Checkout: CRLF
-  for (const p of ['vendor/sphere-core/electron/update/**', 'vendor/sphere-core/electron/vault/**', 'vendor/sphere-core/electron/suite/**', 'vendor/sphere-core/design/tokens.cjs']) {
+  for (const p of ['vendor/sphere-core/electron/update/**', 'vendor/sphere-core/electron/vault/**', 'vendor/sphere-core/electron/suite/**', 'vendor/sphere-core/design/tokens.cjs', 'vendor/sphere-core/design/darstellung.mjs']) {
     assert.ok(yml.includes(`  - ${p}\n`), p);
   }
   const eintraege = yml.split('\n').filter((l) => /^\s+- /.test(l)).join('\n'); // ohne Kommentare
@@ -189,4 +189,21 @@ test('Paket: Kern-Teile im files-Eintrag, Prüfskript erkennt verbotene Dateien'
   const bad = checkFiles([...REQUIRED.filter((f) => !f.includes('vault')), 'docs/plan.md', 'NOTIZEN.md', 'vendor/sphere-core/scripts/sync.mjs', 'vendor/sphere-core/SPHERE-CORE.json', 'test/x.js', 'x.pem']);
   assert.ok(bad.some((p) => /fehlt: vendor\/sphere-core\/electron\/vault/.test(p)));
   for (const w of ['docs/plan.md', 'NOTIZEN.md', 'sync.mjs', 'SPHERE-CORE.json', 'test/x.js', 'x.pem']) assert.ok(bad.some((p) => p.includes(w)), w);
+});
+
+test('Zentrale App-Liste (Verbund 1.2) und Personalisierung im Hauptprozess', () => {
+  const main = fs.readFileSync(path.join(ROOT, 'electron', 'main.js'), 'utf8');
+  // App-Liste nur mit automatischen Updates, mit der Update-Prüfung, nur GitHub, Grösse begrenzt
+  assert.match(main, /if \(localState && localState\.ui\.autoUpdate === false\) return;\s*katalogHolen\(\);/);
+  const holen = main.slice(main.indexOf('function katalogHolen()'), main.indexOf('function createUpdater('));
+  assert.match(holen, /vb\s*\.katalogAktualisieren\(\{/);
+  assert.match(holen, /KATALOG_HOSTS\.includes\(h\.hostname\)/);
+  assert.match(holen, /pruefe\(r\.url \|\| url\)/);
+  assert.match(holen, /b\.length > maxBytes/);
+  // Darstellung nur geprüft gespeichert, Fensterknöpfe zoomen mit (Kern Design 1.2.1)
+  assert.match(main, /localState\.ui\.darstellung = darstellungKern\.darstellungPruefen\(neu\)/);
+  assert.match(main, /titelleisteHoehe\(40, darstellung\(\)\)/);
+  assert.doesNotMatch(main, /height: 40 \}/);
+  const css = fs.readFileSync(path.join(ROOT, 'src', 'styles.css'), 'utf8');
+  assert.doesNotMatch(css, /padding: 0 148px 0 24px|padding: 10px 148px 10px 20px/, 'Platz für die Fensterknöpfe mit --sph-zoom');
 });

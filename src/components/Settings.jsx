@@ -9,6 +9,7 @@ import { Avatar, Swatches, Switch, Modal } from './ui.jsx';
 import { ROLE_LABELS, relTime, dateTime, cls } from '../util.js';
 import { Brand } from './Sidebar.jsx';
 import { RecoveryKeySetup, RestoreDialog } from './Recovery.jsx';
+import { AKZENTE, DICHTEN, GROESSEN } from '../../vendor/sphere-core/design/darstellung.mjs';
 
 const TABS = [
   { id: 'profile', label: 'Profil & Darstellung', icon: User },
@@ -88,9 +89,48 @@ function ProfileTab() {
             <button className={cls(ui.theme === 'light' && 'on')} onClick={() => setUi({ theme: 'light' })}><Sun size={14} />Hell</button>
           </div>
         </div>
+        <Personalisierung ui={ui} setUi={setUi} />
         <div className="setting-row">
           <div className="sr-text"><b>Erledigte Aufgaben ausblenden</b><span>In Listen, Boards, «Heute» und «Demnächst».</span></div>
           <Switch checked={ui.hideDone !== false} onChange={(v) => setUi({ hideDone: v })} />
+        </div>
+      </div>
+    </>
+  );
+}
+
+/** Personalisierung (Kern Design 1.2): Akzentfarbe, Grösse der Oberfläche, Dichte – nur für dieses Gerät. */
+function Personalisierung({ ui, setUi }) {
+  const d = ui.darstellung || { akzent: '', dichte: 'normal', groesse: 100 };
+  const dunkel = ui.theme !== 'light';
+  const setzen = (patch) => setUi({ darstellung: { ...d, ...patch } });
+  return (
+    <>
+      <div className="setting-row">
+        <div className="sr-text"><b>Akzentfarbe</b><span>Farbe für Knöpfe, Auswahl und Markierungen. «Gold» ist Planwerks eigene Farbe.</span></div>
+        <div className="akzente" role="radiogroup" aria-label="Akzentfarbe" data-testid="akzente">
+          <button type="button" role="radio" aria-checked={!d.akzent} className={cls('akzent standard', !d.akzent && 'on')} onClick={() => setzen({ akzent: '' })} title="Planwerk (Gold)">Planwerk</button>
+          {AKZENTE.map((a) => (
+            <button
+              key={a.id} type="button" role="radio" aria-checked={d.akzent === a.id} aria-label={a.name} title={a.name}
+              data-akzent-wahl={a.id} className={cls('akzent', d.akzent === a.id && 'on')}
+              style={{ background: dunkel ? a.dunkel : a.hell }} onClick={() => setzen({ akzent: a.id })}
+            />
+          ))}
+        </div>
+      </div>
+      <div className="setting-row">
+        <div className="sr-text"><b>Grösse der Oberfläche</b><span>Vergrössert oder verkleinert alles in Planwerk.</span></div>
+        <select className="select" style={{ width: 110 }} value={d.groesse} data-testid="groesse" onChange={(e) => setzen({ groesse: +e.target.value })}>
+          {GROESSEN.map((g) => <option key={g} value={g}>{g} %</option>)}
+        </select>
+      </div>
+      <div className="setting-row">
+        <div className="sr-text"><b>Dichte</b><span>Kompakt zeigt mehr auf einmal, luftig gibt mehr Platz zum Klicken.</span></div>
+        <div className="seg" data-testid="dichte">
+          {DICHTEN.map((x) => (
+            <button key={x.id} data-wert={x.id} className={cls(d.dichte === x.id && 'on')} onClick={() => setzen({ dichte: x.id })}>{x.name}</button>
+          ))}
         </div>
       </div>
     </>

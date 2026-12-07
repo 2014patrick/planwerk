@@ -27,7 +27,7 @@ import {
   feldLage,
 } from './logik.js';
 
-export const APP_LEISTE_VERSION = '1.1.0';
+export const APP_LEISTE_VERSION = '1.1.4';
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const THEMEN = ['dunkel', 'hell', 'auto', 'design'];
 

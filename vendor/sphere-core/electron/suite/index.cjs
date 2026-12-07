@@ -5,9 +5,9 @@
 //   TypeScript: import { createVerbund } from '<…>/vendor/sphere-core/electron/suite'  (Typen: index.d.ts)
 // Kopie in einer App nie von Hand ändern.
 
-const VERBUND_VERSION = '1.1.0';
+const VERBUND_VERSION = '1.2.0';
 
-const { KATALOG, katalogEintrag, eintragFuerSchema, katalogPruefen } = require('./katalog.cjs');
+const { KATALOG, KATALOG_VERSION, KATALOG_QUELLE, ZENTRAL_URL, katalogEintrag, eintragFuerSchema, katalogPruefen, katalogExport, zentralePruefen, katalogAktualisieren } = require('./katalog.cjs');
 const {
   windowsPfadPruefen,
   lokalerPfadPruefen,
@@ -59,9 +59,16 @@ module.exports = {
   VERBUND_VERSION,
   // Katalog
   KATALOG,
+  KATALOG_VERSION,
+  KATALOG_QUELLE,
+  ZENTRAL_URL,
   katalogEintrag,
   eintragFuerSchema,
   katalogPruefen,
+  // zentrale App-Liste (signiert, bei der Update-Prüfung holen: katalogAktualisieren({ holen }))
+  katalogExport,
+  zentralePruefen,
+  katalogAktualisieren,
   // Verbund einer App
   createVerbund,
   electronBestaetigung,

@@ -16,7 +16,7 @@ export interface KatalogEintrag {
   /** Ziffer für Alt+1 … Alt+9 oder null */
   readonly taste: number | null;
   readonly farbe: string;
-  /** Link-Schema (zenit, planwerk, folio, raster) oder null */
+  /** Link-Schema (zenit, planwerk, folio, raster, feder, prisma, kontor) oder null */
   readonly schema: string | null;
   readonly technik: 'electron' | 'go' | 'rust' | 'dotnet';
   /** Programmname am Standard-Ort, z. B. «Zenit.exe» */
@@ -37,6 +37,27 @@ export declare const KATALOG: readonly KatalogEintrag[];
 export declare function katalogEintrag(id: string): KatalogEintrag | null;
 export declare function eintragFuerSchema(schema: string): KatalogEintrag | null;
 export declare function katalogPruefen(liste?: readonly KatalogEintrag[]): true;
+
+/** Version der eingebauten App-Liste (JJJJMMTTnn) */
+export declare const KATALOG_VERSION: number;
+/** Woher die geltende App-Liste kommt: zentrale (signierte) Liste oder eingebaute */
+export declare const KATALOG_QUELLE: { readonly version: number; readonly zentral: boolean; readonly eingebaut: number };
+/** Feste Adresse der zentralen App-Liste (GitHub) */
+export declare const ZENTRAL_URL: string;
+export interface KatalogInhalt {
+  format: 'sphere-katalog';
+  version: number;
+  apps: object[];
+}
+/** Eingebaute Liste als Inhalt der zentralen Liste (Workflow «Katalog» in sphere-office) */
+export declare function katalogExport(): KatalogInhalt;
+/** Signierte zentrale Liste prüfen (wirft bei jedem Fehler) */
+export declare function zentralePruefen(bytes: Uint8Array, o?: { schluessel?: string }): { version: number; liste: readonly KatalogEintrag[] };
+/**
+ * Zentrale Liste holen (über den Netzzugang der App: nur GitHub) und ablegen, wenn gültig und neuer. Gilt ab dem
+ * nächsten Start. Wirft bei Netz- oder Prüffehlern.
+ */
+export declare function katalogAktualisieren(o: { holen: (url: string, o: { maxBytes: number }) => Promise<Uint8Array> }): Promise<{ neu: boolean; version: number }>;
 
 // -------------------------------------------------------------------------------------------------- Links
 export declare const LINK_VERSION: number;

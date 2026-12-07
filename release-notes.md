@@ -1,5 +1,16 @@
-WICHTIG für alle mit Version 1.0.x: Dort klappt das automatische Einspielen von Updates unter Windows nicht – das Update wird geladen, aber nach dem Neustart ist wieder die alte Version da. Bitte die neue Version einmal von Hand installieren: Planwerk beenden, auf https://github.com/2014patrick/planwerk-releases die Datei «Planwerk-1.3.1-portable.exe» herunterladen, die bisherige Planwerk-.exe damit ersetzen und starten. Deine Daten bleiben erhalten.
-Wer Version 1.1.0, 1.2.0 oder 1.3.0 hat, bekommt dieses Update automatisch.
+WICHTIG für alle mit Version 1.0.x: Dort klappt das automatische Einspielen von Updates unter Windows nicht – das Update wird geladen, aber nach dem Neustart ist wieder die alte Version da. Bitte die neue Version einmal von Hand installieren: Planwerk beenden, auf https://github.com/2014patrick/planwerk-releases die Datei «Planwerk-1.4.0-portable.exe» herunterladen, die bisherige Planwerk-.exe damit ersetzen und starten. Deine Daten bleiben erhalten.
+Wer Version 1.1.0 oder neuer hat, bekommt dieses Update automatisch.
+
+Planwerk 1.4.0
+
+Darstellung nach deinem Geschmack (Einstellungen → Profil & Darstellung)
+- Akzentfarbe: zehn Farben zur Wahl – oder wie bisher Planwerks Gold.
+- Grösse der Oberfläche von 80 bis 150 % und Dichte (kompakt, normal, luftig). Gilt nur auf diesem Gerät.
+- Die Fensterknöpfe (Minimieren, Maximieren, Schliessen) passen sich der Grösse an.
+
+Sphere-Apps
+- Die App-Leiste kennt jetzt alle Sphere-Office-Apps: Raster (Tabellen), Feder (Texte), Prisma (Präsentationen), Griffel (Texteditor) und Kontor (Rechnungen).
+- Neue Sphere-Apps erscheinen künftig von selbst – Planwerk holt die signierte App-Liste mit der Update-Prüfung.
 
 Planwerk 1.3.1
 

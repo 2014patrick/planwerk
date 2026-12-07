@@ -317,6 +317,43 @@ const SCHEMA = deepFreeze({
       felder: { datei: F.datei(['.xlsx', '.xlsm', '.csv'], true), blatt: F.text(31), zelle: F.text(12) },
     },
   },
+  feder: {
+    oeffnen: {
+      beschreibung: 'Dokument öffnen',
+      harmlos: false,
+      altKompatibel: false,
+      felder: { datei: F.datei(['.docx'], true) },
+    },
+  },
+  prisma: {
+    oeffnen: {
+      beschreibung: 'Präsentation öffnen',
+      harmlos: false,
+      altKompatibel: false,
+      // folie: Nummer der Folie (1 …), zu der Prisma nach dem Öffnen springt
+      felder: { datei: F.datei(['.pptx'], true), folie: F.zahl(1, 9999) },
+    },
+  },
+  griffel: {
+    oeffnen: {
+      beschreibung: 'Datei öffnen',
+      harmlos: false,
+      altKompatibel: false,
+      // datei: jede Textdatei (keine Endungsliste – Griffel öffnet alles als Text, Binärdateien schreibgeschützt),
+      // zeile: Zeilennummer (1 …), zu der Griffel nach dem Öffnen springt
+      felder: { datei: F.datei(null, true), zeile: F.zahl(1, 99999999) },
+    },
+  },
+  kontor: {
+    oeffnen: {
+      // Dokument (Rechnung, Offerte …) anzeigen – nur Navigation, Kontor fragt trotzdem nach («Dokument öffnen?»)
+      beschreibung: 'Dokument öffnen',
+      harmlos: false,
+      altKompatibel: false,
+      // nummer: Dokumentnummer (z. B. R-2026-0042), firma: Kennung der Firma in Kontor (bei mehreren Firmen)
+      felder: { nummer: F.id(true), firma: F.id() },
+    },
+  },
 });
 
 /** Aktionen einer App laut Schema (z. B. ['termin', 'oeffnen']). */
@@ -471,6 +508,7 @@ function absichtBeschreiben(a) {
   let t = spec ? spec.beschreibung : a.aktion;
   if (a.werte && a.werte.titel) t += ` «${kuerzen(a.werte.titel, 80)}»`;
   if (a.werte && a.werte.datei) t += `: ${a.werte.datei.split('\\').pop()}`;
+  if (a.werte && a.werte.nummer) t += ` ${a.werte.nummer}`;
   const q = a.quelle && katalogEintrag(a.quelle);
   if (q) t += ` (laut Link aus ${q.name})`;
   return t;

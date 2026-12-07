@@ -48,6 +48,9 @@ const REQUIRED = [
   'vendor/sphere-core/electron/suite/index.cjs',
   'vendor/sphere-core/electron/suite/verbund.cjs',
   'vendor/sphere-core/electron/suite/verknuepfung.cjs',
+  'vendor/sphere-core/electron/suite/katalog.cjs',
+  'vendor/sphere-core/electron/suite/katalog-schluessel.cjs',
+  'vendor/sphere-core/design/darstellung.mjs',
   'vendor/sphere-core/design/tokens.cjs',
 ];
 

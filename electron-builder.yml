@@ -16,6 +16,8 @@ files:
   - vendor/sphere-core/electron/vault/**
   - vendor/sphere-core/electron/suite/**
   - vendor/sphere-core/design/tokens.cjs
+  # Personalisierung (Akzent, Dichte, Grösse): der Hauptprozess prüft die Werte und setzt den Zoom
+  - vendor/sphere-core/design/darstellung.mjs
   - "!**/*.map"
 asar: true
 electronLanguages:

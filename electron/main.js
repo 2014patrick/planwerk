@@ -54,6 +54,8 @@ const UPDATE_KEY = require('./update-key');
 const V = require('../vendor/sphere-core/electron/vault/index.cjs');
 const vb = require('../vendor/sphere-core/electron/suite/index.cjs');
 const { windowColors } = require('../vendor/sphere-core/design/tokens.cjs');
+// Personalisierung (Kern Design 1.2): ES-Modul, wird beim Start geladen (app.whenReady)
+let darstellungKern = null;
 
 // ------------------------------------------------------------ Start-Setup --
 app.setAppUserModelId(config.APP_ID);
@@ -454,6 +456,7 @@ function createWindow({ show = true } = {}) {
   // Wechsel im gleichen Fenster: Lage der aufrufenden App vor dem ersten Zeigen übernehmen (nur beim ersten Fenster)
   const uebergabe = show && startUebergabe && verbund ? verbund.fensterUebernehmen(process.argv, { zeigen: false }) : false;
   startUebergabe = false;
+  win.webContents.on('did-finish-load', zoomSetzen);
   win.loadURL('app://planwerk/index.html');
   win.once('ready-to-show', () => {
     if (!show) { ensureTray(); return; }
@@ -522,7 +525,29 @@ function showWindow() {
 /** Titelleiste (Fensterknöpfe oben rechts) in den Farben der Design-Grundlage, Höhe wie Planwerks Kopfzeile. */
 function overlayFor(theme) {
   const c = windowColors(theme === 'light' ? 'light' : 'dark', 'planwerk').titleBarOverlay;
-  return { color: c.color, symbolColor: c.symbolColor, height: 40 };
+  return { color: c.color, symbolColor: c.symbolColor, height: knopfHoehe() };
+}
+
+/** Darstellung (Akzent, Dichte, Grösse) – immer geprüft; ohne Kern oder gesperrt: Standard. */
+function darstellung() {
+  const roh = localState && localState.ui ? localState.ui.darstellung : null;
+  return darstellungKern ? darstellungKern.darstellungPruefen(roh) : { akzent: '', dichte: 'normal', groesse: 100 };
+}
+
+/** Höhe der Fensterknöpfe: zoomen nicht mit der Oberfläche (Kern Design 1.2.1). */
+function knopfHoehe() {
+  try {
+    return darstellungKern ? darstellungKern.titelleisteHoehe(40, darstellung()) : 40;
+  } catch {
+    return 40;
+  }
+}
+
+/** Grösse der Oberfläche = Zoom des Fensters. */
+function zoomSetzen() {
+  try {
+    if (win && !win.isDestroyed() && darstellungKern) win.webContents.setZoomFactor(darstellungKern.zoomFaktor(darstellung()));
+  } catch { /* nicht kritisch */ }
 }
 
 function ensureTray() {
@@ -677,7 +702,7 @@ function appInfo() {
     repo: config.UPDATE_REPO,
     hostname: os.hostname(),
     locked,
-    ui: localState ? localState.ui : defaultLocal().ui,
+    ui: { ...(localState ? localState.ui : defaultLocal().ui), darstellung: darstellung() },
     connections: localState ? localState.connections.length : 0,
     recovery: keyInfo && !locked ? recoveryStatus() : null,
     warnings: storage ? storage.warnings : [],
@@ -703,6 +728,16 @@ function registerIpc() {
   handle('ui:set', (patch) => {
     const allowed = ['theme', 'autoUpdate', 'onboarded', 'sidebar', 'hideDone', 'lastRoute', 'density', 'images', 'elektro', 'recoveryHint'];
     for (const k of Object.keys(patch || {})) if (allowed.includes(k)) localState.ui[k] = patch[k];
+    // Personalisierung: nur geprüfte Werte (unbekannt → Standard), dann Zoom und Fensterknöpfe
+    if (patch && typeof patch === 'object' && 'darstellung' in patch && darstellungKern) {
+      const alt = darstellung();
+      const p = patch.darstellung && typeof patch.darstellung === 'object' && !Array.isArray(patch.darstellung) ? patch.darstellung : {};
+      const neu = { ...alt };
+      for (const k of ['akzent', 'dichte', 'groesse']) if (k in p) neu[k] = p[k];
+      localState.ui.darstellung = darstellungKern.darstellungPruefen(neu);
+      zoomSetzen();
+      if (win) { try { win.setTitleBarOverlay(overlayFor(localState.ui.theme)); } catch { /* nicht unterstützt */ } }
+    }
     if (localState.ui.images && typeof localState.ui.images === 'object') {
       const im = localState.ui.images;
       localState.ui.images = { autoCompress: im.autoCompress !== false, maxPx: [1600, 1920, 2560, 4096].includes(im.maxPx) ? im.maxPx : 2560 };
@@ -711,7 +746,7 @@ function registerIpc() {
       try { win.setTitleBarOverlay(overlayFor(patch.theme)); } catch { /* nicht unterstützt */ }
     }
     saveLocal();
-    return localState.ui;
+    return { ...localState.ui, darstellung: darstellung() };
   });
   handle('system:set', (patch) => {
     const p = patch || {};
@@ -1219,6 +1254,33 @@ function createUpdateCore() {
   });
 }
 
+/**
+ * Zentrale, signierte App-Liste der Sphere-Apps (Verbund 1.2): neue Apps erscheinen in der App-Leiste ohne
+ * Planwerk-Update. Nur mit automatischen Updates, nur GitHub, höchstens maxBytes; die Signatur prüft der Kern.
+ */
+const KATALOG_HOSTS = ['github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com'];
+function katalogHolen() {
+  const ses = session.fromPartition('sphere-updater', { cache: false });
+  return vb
+    .katalogAktualisieren({
+      holen: async (url, { maxBytes }) => {
+        const pruefe = (u) => {
+          const h = new URL(u);
+          if (h.protocol !== 'https:' || !KATALOG_HOSTS.includes(h.hostname)) throw new Error('Unerwartete Adresse');
+        };
+        pruefe(url);
+        const r = await ses.fetch(url, { headers: { 'User-Agent': 'Planwerk', Accept: 'application/octet-stream' } });
+        pruefe(r.url || url);
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        if (Number(r.headers.get('content-length') || 0) > maxBytes) throw new Error('Zu gross');
+        const b = Buffer.from(await r.arrayBuffer());
+        if (b.length > maxBytes) throw new Error('Zu gross');
+        return b;
+      },
+    })
+    .catch(() => null);
+}
+
 function createUpdater(core) {
   const updaterSession = session.fromPartition('sphere-updater', { cache: false });
   updaterSession.setPermissionRequestHandler((_wc, _p, cb) => cb(false));
@@ -1257,7 +1319,11 @@ async function initUpdater() {
   } catch (e) {
     console.error('Updates:', e);
   }
-  const auto = () => { if (!localState || localState.ui.autoUpdate !== false) cleaned.then(() => updater.check()); };
+  const auto = () => {
+    if (localState && localState.ui.autoUpdate === false) return;
+    katalogHolen();
+    cleaned.then(() => updater.check());
+  };
   setTimeout(auto, 10000);
   setInterval(auto, config.UPDATE_INTERVAL_MS);
 }
@@ -1504,6 +1570,14 @@ async function runSelftest(outFile) {
     if (still) throw new Error('Markierung noch vorhanden');
     return { removed, portable: !!PORTABLE_FILE };
   });
+  await check('darstellung', () => {
+    // Personalisierung (Kern Design 1.2.1): Modul im Paket, Werte geprüft, Fensterknöpfe 40 bei 100 %
+    if (!darstellungKern || darstellungKern.AKZENTE.length !== 10) throw new Error('darstellung.mjs fehlt');
+    const d = darstellung();
+    if (d.groesse !== 100 || knopfHoehe() !== 40) throw new Error('Standard stimmt nicht');
+    if (darstellungKern.titelleisteHoehe(40, { groesse: 80 }) !== 32) throw new Error('titelleisteHoehe');
+    return { werte: d, knopfHoehe: knopfHoehe() };
+  });
   await check('dpapi', () => {
     if (process.platform === 'win32' && !safeStorage.isEncryptionAvailable()) throw new Error('DPAPI nicht verfügbar');
     if (!safeStorage.isEncryptionAvailable()) return { skipped: true };
@@ -1611,6 +1685,11 @@ app.on('second-instance', (_e, argv) => {
 
 app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
+  try {
+    darstellungKern = await import('../vendor/sphere-core/design/darstellung.mjs');
+  } catch (e) {
+    console.error('Darstellung:', e);
+  }
   if (SELFTEST !== null) { await runSelftest(SELFTEST); return; }
   if (UPDATE_TEST) { await runUpdateTest(); return; }
   clearMarkOfTheWeb();

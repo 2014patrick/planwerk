@@ -1,9 +1,20 @@
 'use strict';
-// Katalog aller bekannten Sphere-Apps – fest im Code.
+// Katalog aller bekannten Sphere-Apps – eingebaut im Code, dazu die zentrale, signierte App-Liste.
 //
 // Namen, Beschreibungen, Farben, Download-Seiten, Programmnamen und Installationsorte kommen IMMER von hier.
 // Registrierungsdateien, Registry-Einträge oder Links können den Katalog nie erweitern oder überschreiben:
 // eine App, die hier fehlt, erscheint nirgends und wird nie gestartet.
+//
+// Zentrale App-Liste (ab Verbund 1.2, Patrick 07.12.2026: «wieso ist der Kern nicht irgendwie zentral geregelt?»):
+// Der Workflow «Katalog» im Repo sphere-office veröffentlicht diese Liste (KATALOG_VERSION) als sphere-katalog.json im
+// Release «katalog» von sphere-office-releases, signiert mit dem Update-Schlüssel von Sphere Office (Ed25519, mit dem
+// Vorsatz «Sphere-Katalog-v1\n» – eine Katalog-Signatur gilt nie als Update-Signatur und umgekehrt). Jede App holt sie
+// bei der Update-Prüfung (katalogAktualisieren, über den eigenen Netzzugang: nur GitHub) und legt sie unverändert in
+// %LOCALAPPDATA%\Sphere Interactive\Katalog ab. Beim Start liest der Kern sie von dort, prüft die Signatur JEDES MAL
+// (der Ordner ist für jedes Programm des Benutzers beschreibbar) und nimmt sie nur, wenn sie gültig und neuer als die
+// eingebaute Liste ist – sonst gilt die eingebaute. Die zentrale Liste kann Apps hinzufügen und Einträge ändern, aber
+// nie eingebaute Einträge entfernen (eine App findet sich so immer selbst). Neue Apps erscheinen damit in allen
+// Leisten, ohne dass jede App neu veröffentlicht werden muss (wirksam beim nächsten Start der App).
 //
 // leiste:  'immer'       in der App-Leiste, auch wenn nicht installiert (grau mit «Installieren»)
 //          'installiert' nur wenn auf dem PC gefunden
@@ -13,6 +24,21 @@
 // ordner:  Standard-Installationsordner unter %LOCALAPPDATA%\Programs bzw. %ProgramFiles% (ohne Rückfrage vertraut).
 //          electron-builder (NSIS one-click, pro Benutzer) nimmt den Paketnamen (z. B. «zenit»), Inno/NSIS eigene Namen.
 // anzeigename/herausgeber: Uninstall-Eintrag (HKCU) – DisplayName (auch «Name 1.2.3») und Publisher müssen passen.
+
+const crypto = require('node:crypto');
+const fs = require('./fs.cjs');
+const { sphereOrdner, pfadModul, binaerAtomarSchreiben } = require('./pfade.cjs');
+const KATALOG_SCHLUESSEL = require('./katalog-schluessel.cjs');
+
+/**
+ * Version der eingebauten Liste (JJJJMMTTnn). Bei JEDER Änderung an ROH erhöhen – der Workflow «Katalog» in
+ * sphere-office veröffentlicht die Liste nur mit einer höheren Version, und Apps nehmen nur neuere Listen an.
+ */
+const KATALOG_VERSION = 2026120701;
+/** Feste Adresse der zentralen Liste (Release «katalog» in sphere-office-releases, nie «latest»). */
+const ZENTRAL_URL = 'https://github.com/2014patrick/sphere-office-releases/releases/download/katalog/sphere-katalog.json';
+const ZENTRAL_PRAEFIX = Buffer.from('Sphere-Katalog-v1\n', 'utf8');
+const ZENTRAL_MAX_BYTES = 256 * 1024;
 
 const RELEASES = (repo) => `https://github.com/2014patrick/${repo}/releases/latest`;
 const SPHERE = Object.freeze(['Sphere Interactive']);
@@ -51,21 +77,43 @@ const ROH = [
     anzeigename: ['Folio'], herausgeber: SPHERE, download: RELEASES('folio-releases'), dateien: ['.pdf'],
   },
   {
-    // Tabellen (wie Excel), in Arbeit seit 04.12.2026. Bis zur ersten Veröffentlichung nur, wenn installiert
-    // (keine Download-Seite); danach wie Folio: leiste 'immer', download RELEASES('raster-releases').
-    id: 'raster', name: 'Raster', beschreibung: 'Tabellen', gruppe: 'office', leiste: 'installiert', taste: 5,
+    // Tabellen (wie Excel). Veröffentlicht seit 0.1.0 (05.12.2026, raster-releases, signiert): immer in der Leiste,
+    // sonst grau mit «Installieren».
+    id: 'raster', name: 'Raster', beschreibung: 'Tabellen', gruppe: 'office', leiste: 'immer', taste: 5,
     farbe: '#2FA46F', schema: 'raster', technik: 'electron', exe: 'Raster.exe', exeMuster: muster('Raster'),
-    ordner: ['raster'], anzeigename: ['Raster'], herausgeber: SPHERE, download: null, dateien: ['.xlsx', '.xlsm', '.csv'],
+    ordner: ['raster'], anzeigename: ['Raster'], herausgeber: SPHERE, download: RELEASES('raster-releases'),
+    dateien: ['.xlsx', '.xlsm', '.csv'],
   },
   {
-    id: 'text', name: 'Text', beschreibung: 'Texte', gruppe: 'office', leiste: 'nie', taste: 6, farbe: '#8FB6DD',
-    schema: null, technik: 'electron', exe: 'Text.exe', exeMuster: muster('Text'), ordner: ['text'], anzeigename: ['Text'],
-    herausgeber: SPHERE, download: null, geplant: true,
+    // Texte (wie Word). Veröffentlicht seit 0.1.0 (05.12.2026, feder-releases, signiert): immer in der Leiste,
+    // sonst grau mit «Installieren».
+    id: 'feder', name: 'Feder', beschreibung: 'Texte', gruppe: 'office', leiste: 'immer', taste: 6,
+    farbe: '#2C5BD0', schema: 'feder', technik: 'electron', exe: 'Feder.exe', exeMuster: muster('Feder'),
+    ordner: ['feder'], anzeigename: ['Feder'], herausgeber: SPHERE, download: RELEASES('feder-releases'), dateien: ['.docx'],
   },
   {
-    id: 'praesentation', name: 'Präsentation', beschreibung: 'Präsentationen', gruppe: 'office', leiste: 'nie', taste: 7,
-    farbe: '#E2B35C', schema: null, technik: 'electron', exe: 'Praesentation.exe', exeMuster: muster('Praesentation'),
-    ordner: ['praesentation'], anzeigename: ['Präsentation'], herausgeber: SPHERE, download: null, geplant: true,
+    // Präsentationen (wie PowerPoint). Veröffentlicht seit 0.1.0 (05.12.2026, prisma-releases, signiert): immer in
+    // der Leiste, sonst grau mit «Installieren».
+    id: 'prisma', name: 'Prisma', beschreibung: 'Präsentationen', gruppe: 'office', leiste: 'immer', taste: 7,
+    farbe: '#E5603F', schema: 'prisma', technik: 'electron', exe: 'Prisma.exe', exeMuster: muster('Prisma'),
+    ordner: ['prisma'], anzeigename: ['Prisma'], herausgeber: SPHERE, download: RELEASES('prisma-releases'), dateien: ['.pptx'],
+  },
+  {
+    // Texteditor (wie Notepad++). Veröffentlicht seit 0.1.1 (05.12.2026, griffel-releases, signiert): immer in der
+    // Leiste, sonst grau mit «Installieren». Keine Ziffer (1–9 sind vergeben). Öffnet jede Textdatei – aus dem Explorer
+    // prüft Griffel die Befehlszeile selbst (dateienAusArgv ohne Endungsliste, nie UNC); «dateien» hier sind nur die
+    // Endungen, die andere Apps mit oeffnenMit an Griffel geben dürfen.
+    id: 'griffel', name: 'Griffel', beschreibung: 'Texteditor', gruppe: 'office', leiste: 'immer', taste: null,
+    farbe: '#7C93AB', schema: 'griffel', technik: 'electron', exe: 'Griffel.exe', exeMuster: muster('Griffel'),
+    ordner: ['griffel'], anzeigename: ['Griffel'], herausgeber: SPHERE, download: RELEASES('griffel-releases'),
+    dateien: ['.txt', '.log', '.ini', '.cfg', '.json', '.xml', '.csv', '.md', '.bat', '.cmd', '.ps1', '.reg'],
+  },
+  {
+    // Rechnungen, Offerten, Mahnungen mit QR-Rechnung. Keine Ziffer (1–9 sind vergeben). Veröffentlicht seit 05.12.2026
+    // (0.1.1): immer in der Leiste, nicht installiert grau mit «Installieren». Öffnet keine Dateien (eigener Tresor).
+    id: 'kontor', name: 'Kontor', beschreibung: 'Rechnungen', gruppe: 'office', leiste: 'immer', taste: null,
+    farbe: '#B23A6B', schema: 'kontor', technik: 'electron', exe: 'Kontor.exe', exeMuster: muster('Kontor'),
+    ordner: ['kontor'], anzeigename: ['Kontor'], herausgeber: SPHERE, download: RELEASES('kontor-releases'),
   },
   {
     // Im Verbund ohne gemeinsame Entsperrung: nur Leiste/Start; Passwörter nur einzeln über Bastion (docs/verbund.md).
@@ -147,6 +195,7 @@ const ID_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const DOWNLOAD_RE = /^https:\/\/(?:github\.com\/2014patrick\/[a-z0-9-]+\/releases\/latest|(?:www\.)?sphere-interactive\.com\/[A-Za-z0-9/_#?=&.-]*)$/;
 const GRUPPEN = ['office', 'weitere'];
 const LEISTE = ['immer', 'installiert', 'nie'];
+const TECHNIK = ['electron', 'rust', 'go', 'dotnet'];
 
 function einfrieren(e) {
   return Object.freeze({
@@ -171,9 +220,8 @@ function einfrieren(e) {
   });
 }
 
-/** Alle bekannten Apps in Anzeige-Reihenfolge (eingefroren). */
-const KATALOG = Object.freeze(ROH.map(einfrieren));
-const NACH_ID = new Map(KATALOG.map((e) => [e.id, e]));
+/** Eingebaute Liste (eingefroren) – gilt immer, wenn keine gültige, neuere zentrale Liste da ist. */
+const EINGEBAUT = Object.freeze(ROH.map(einfrieren));
 
 /** Katalog-Eintrag zu einer ID oder null (nur exakte, bekannte IDs). */
 function katalogEintrag(id) {
@@ -196,8 +244,8 @@ function katalogPruefen(liste = KATALOG) {
     if (!ID_RE.test(e.id)) throw new Error(`Katalog: ID ungültig: ${e.id}`);
     if (ids.has(e.id)) throw new Error(`Katalog: ID doppelt: ${e.id}`);
     ids.add(e.id);
-    if (!e.name || typeof e.name !== 'string' || e.name.length > 40) throw new Error(`Katalog: Name fehlt (${e.id})`);
-    if (!e.beschreibung || e.beschreibung.length > 15) throw new Error(`Katalog: Beschreibung fehlt oder länger als 15 Zeichen (${e.id})`);
+    if (!e.name || typeof e.name !== 'string' || e.name.length > 40 || /[\u0000-\u001f\u007f-\u009f<>]/.test(e.name)) throw new Error(`Katalog: Name fehlt (${e.id})`);
+    if (!e.beschreibung || typeof e.beschreibung !== 'string' || e.beschreibung.length > 15 || /[\u0000-\u001f\u007f-\u009f<>]/.test(e.beschreibung)) throw new Error(`Katalog: Beschreibung fehlt oder länger als 15 Zeichen (${e.id})`);
     if (!GRUPPEN.includes(e.gruppe)) throw new Error(`Katalog: Gruppe ungültig (${e.id})`);
     if (!LEISTE.includes(e.leiste)) throw new Error(`Katalog: leiste ungültig (${e.id})`);
     if (e.taste !== null) {
@@ -206,6 +254,7 @@ function katalogPruefen(liste = KATALOG) {
       tasten.add(e.taste);
     }
     if (!/^#[0-9A-Fa-f]{6}$/.test(e.farbe)) throw new Error(`Katalog: Farbe ungültig (${e.id})`);
+    if (!TECHNIK.includes(e.technik)) throw new Error(`Katalog: Technik ungültig (${e.id})`);
     if (e.schema !== null) {
       if (!/^[a-z][a-z0-9-]{1,30}$/.test(e.schema) || ['http', 'https', 'file', 'mailto', 'javascript', 'data'].includes(e.schema)) {
         throw new Error(`Katalog: Schema ungültig (${e.id})`);
@@ -214,9 +263,13 @@ function katalogPruefen(liste = KATALOG) {
       schemata.add(e.schema);
     }
     if (!(e.exeMuster instanceof RegExp) || !e.exeMuster.test(e.exe)) throw new Error(`Katalog: Programmname passt nicht zum Muster (${e.id})`);
-    if (/[\\/:*?"<>|]/.test(e.exe) || !/\.exe$/i.test(e.exe)) throw new Error(`Katalog: Programmname ungültig (${e.id})`);
+    if (typeof e.exe !== 'string' || e.exe.length > 80 || /[\\/:*?"<>|\u0000-\u001f]/.test(e.exe) || !/\.exe$/i.test(e.exe)) throw new Error(`Katalog: Programmname ungültig (${e.id})`);
+    if (e.ordner.length > 4 || e.anzeigename.length > 4 || e.herausgeber.length > 4 || e.dateien.length > 40) throw new Error(`Katalog: zu viele Angaben (${e.id})`);
+    for (const t of [...e.anzeigename, ...e.herausgeber]) {
+      if (typeof t !== 'string' || !t || t.length > 80 || /[\u0000-\u001f\u007f-\u009f]/.test(t)) throw new Error(`Katalog: Anzeigename/Herausgeber ungültig (${e.id})`);
+    }
     for (const o of e.ordner) {
-      if (!o || /(^|\\)\.\.?(\\|$)|[/:*?"<>|]|^\\|\\$/.test(o)) throw new Error(`Katalog: Ordner ungültig (${e.id})`);
+      if (typeof o !== 'string' || !o || o.length > 80 || /(^|\\)\.\.?(\\|$)|[/:*?"<>|\u0000-\u001f]|^\\|\\$/.test(o)) throw new Error(`Katalog: Ordner ungültig (${e.id})`);
     }
     if (e.download !== null && !DOWNLOAD_RE.test(e.download)) throw new Error(`Katalog: Download-Seite ungültig (${e.id})`);
     if (e.leiste === 'immer' && !e.download) throw new Error(`Katalog: «immer» in der Leiste braucht eine Download-Seite (${e.id})`);
@@ -226,6 +279,188 @@ function katalogPruefen(liste = KATALOG) {
   return true;
 }
 
-katalogPruefen();
+katalogPruefen(EINGEBAUT);
 
-module.exports = { KATALOG, katalogEintrag, eintragFuerSchema, katalogPruefen, ID_RE, DOWNLOAD_RE };
+// ------------------------------------------------------------------------------------------ zentrale App-Liste
+
+const FELDER = ['id', 'name', 'beschreibung', 'gruppe', 'leiste', 'taste', 'farbe', 'schema', 'technik', 'exe', 'exeGenau', 'ordner', 'anzeigename', 'herausgeber', 'download', 'dateien', 'geplant', 'adminrechte'];
+const genauMuster = (exe) => new RegExp(`^${escapeRe(exe)}$`, 'i');
+const namensMuster = (exe) => muster(exe.replace(/\.exe$/i, ''));
+
+/** Eintrag → einfaches JSON (für die zentrale Liste). exeMuster wird als «genau» oder «Muster aus dem Namen» übertragen. */
+function eintragAlsJson(e) {
+  const genau = e.exeMuster.source === genauMuster(e.exe).source && e.exeMuster.flags === 'i';
+  if (!genau && (e.exeMuster.source !== namensMuster(e.exe).source || e.exeMuster.flags !== 'i')) {
+    throw new Error(`Katalog: Programm-Muster lässt sich nicht übertragen (${e.id})`);
+  }
+  return {
+    id: e.id,
+    name: e.name,
+    beschreibung: e.beschreibung,
+    gruppe: e.gruppe,
+    leiste: e.leiste,
+    taste: e.taste,
+    farbe: e.farbe,
+    schema: e.schema,
+    technik: e.technik,
+    exe: e.exe,
+    exeGenau: genau,
+    ordner: [...e.ordner],
+    anzeigename: [...e.anzeigename],
+    herausgeber: [...e.herausgeber],
+    download: e.download,
+    dateien: [...e.dateien],
+    geplant: e.geplant,
+    adminrechte: e.adminrechte,
+  };
+}
+
+/** Die eingebaute Liste als Inhalt der zentralen Liste (für den Workflow «Katalog» in sphere-office). */
+function katalogExport() {
+  return { format: 'sphere-katalog', version: KATALOG_VERSION, apps: EINGEBAUT.map(eintragAlsJson) };
+}
+
+const istTextListe = (x, max) => Array.isArray(x) && x.length <= max && x.every((t) => typeof t === 'string');
+
+/** Ein Eintrag aus der zentralen Liste → eingefrorener Eintrag. Wirft bei allem Unerwarteten (auch unbekannten Feldern). */
+function eintragAusJson(j) {
+  if (!j || typeof j !== 'object' || Array.isArray(j)) throw new Error('Katalog: Eintrag ist kein Objekt');
+  const keys = Object.keys(j);
+  if (keys.length !== FELDER.length || keys.some((k) => !FELDER.includes(k))) throw new Error('Katalog: Felder eines Eintrags stimmen nicht');
+  for (const k of ['id', 'name', 'beschreibung', 'gruppe', 'leiste', 'farbe', 'technik', 'exe']) {
+    if (typeof j[k] !== 'string') throw new Error(`Katalog: ${k} ist kein Text`);
+  }
+  for (const k of ['exeGenau', 'geplant', 'adminrechte']) {
+    if (typeof j[k] !== 'boolean') throw new Error(`Katalog: ${k} ist kein Ja/Nein`);
+  }
+  if (!(j.taste === null || Number.isInteger(j.taste))) throw new Error('Katalog: Taste ungültig');
+  if (!(j.schema === null || typeof j.schema === 'string')) throw new Error('Katalog: Schema ungültig');
+  if (!(j.download === null || typeof j.download === 'string')) throw new Error('Katalog: Download-Seite ungültig');
+  if (!istTextListe(j.ordner, 4) || !istTextListe(j.anzeigename, 4) || !istTextListe(j.herausgeber, 4) || !istTextListe(j.dateien, 40)) {
+    throw new Error('Katalog: Liste ungültig');
+  }
+  if (j.exe.length > 80) throw new Error('Katalog: Programmname zu lang');
+  return einfrieren({ ...j, exeMuster: j.exeGenau ? genauMuster(j.exe) : namensMuster(j.exe) });
+}
+
+/** Zentrale Einträge über die eingebaute Liste legen: gleiche ID ersetzt, neue kommen dazu, nichts fällt weg. */
+function zusammenfuehren(eingebaut, zentral) {
+  const ids = new Set(zentral.map((e) => e.id));
+  return Object.freeze([...zentral, ...eingebaut.filter((e) => !ids.has(e.id))]);
+}
+
+const strengBase64 = (t) => typeof t === 'string' && t.length > 0 && t.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(t);
+const nurSchluessel = (o, liste) => Object.keys(o).sort().join(',') === [...liste].sort().join(',');
+
+/**
+ * Signierte zentrale Liste prüfen (Bytes der Datei sphere-katalog.json). Gibt { version, liste } zurück – liste ist mit
+ * der eingebauten zusammengeführt und geprüft wie diese – oder wirft. Prüft die Signatur IMMER selbst.
+ */
+function zentralePruefen(bytes, { schluessel = KATALOG_SCHLUESSEL, eingebaut = EINGEBAUT } = {}) {
+  const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes || []);
+  if (!buf.length || buf.length > ZENTRAL_MAX_BYTES) throw new Error('Katalog: Datei leer oder zu gross');
+  let huelle;
+  try {
+    huelle = JSON.parse(buf.toString('utf8'));
+  } catch {
+    throw new Error('Katalog: Datei ist kein JSON');
+  }
+  if (!huelle || typeof huelle !== 'object' || Array.isArray(huelle) || !nurSchluessel(huelle, ['format', 'daten', 'signatur']) || huelle.format !== 'sphere-katalog-signiert') {
+    throw new Error('Katalog: Hülle ungültig');
+  }
+  if (!strengBase64(huelle.daten) || !strengBase64(huelle.signatur)) throw new Error('Katalog: Hülle ungültig (Base64)');
+  const daten = Buffer.from(huelle.daten, 'base64');
+  const sig = Buffer.from(huelle.signatur, 'base64');
+  if (sig.length !== 64 || !daten.length || daten.toString('base64') !== huelle.daten) throw new Error('Katalog: Signatur ungültig');
+  let ok = false;
+  try {
+    ok = crypto.verify(null, Buffer.concat([ZENTRAL_PRAEFIX, daten]), crypto.createPublicKey(schluessel), sig);
+  } catch {
+    ok = false;
+  }
+  if (!ok) throw new Error('Katalog: Signatur stimmt nicht');
+  let inhalt;
+  try {
+    inhalt = JSON.parse(daten.toString('utf8'));
+  } catch {
+    throw new Error('Katalog: Inhalt ist kein JSON');
+  }
+  if (!inhalt || typeof inhalt !== 'object' || Array.isArray(inhalt) || !nurSchluessel(inhalt, ['format', 'version', 'apps']) || inhalt.format !== 'sphere-katalog') {
+    throw new Error('Katalog: Inhalt ungültig');
+  }
+  if (!Number.isSafeInteger(inhalt.version) || inhalt.version < 2026000000 || inhalt.version > 2099123199) throw new Error('Katalog: Version ungültig');
+  if (!Array.isArray(inhalt.apps) || !inhalt.apps.length || inhalt.apps.length > 100) throw new Error('Katalog: Liste ungültig');
+  const liste = zusammenfuehren(eingebaut, inhalt.apps.map(eintragAusJson));
+  katalogPruefen(liste);
+  return { version: inhalt.version, liste };
+}
+
+/** Ablage der zentralen Liste (für alle Apps gemeinsam): %LOCALAPPDATA%\Sphere Interactive\Katalog\sphere-katalog.json */
+const zentralDatei = (o = {}) => pfadModul(o.plattform).join(sphereOrdner(o), 'Katalog', 'sphere-katalog.json');
+
+/** Abgelegte zentrale Liste lesen und prüfen – nie eine Ausnahme, bei jedem Problem null. */
+function zentraleLesen({ datei = zentralDatei(), ...o } = {}) {
+  try {
+    const st = fs.lstatSync(datei);
+    if (!st.isFile() || st.size > ZENTRAL_MAX_BYTES) return null;
+    return zentralePruefen(fs.readFileSync(datei), o);
+  } catch {
+    return null;
+  }
+}
+
+const ZENTRAL = (() => {
+  if (process.env.SPHERE_KATALOG_NUR_EINGEBAUT === '1') return null; // nur für Tests des Kerns
+  const z = zentraleLesen();
+  return z && z.version > KATALOG_VERSION ? z : null;
+})();
+
+/** Alle bekannten Apps in Anzeige-Reihenfolge (eingefroren): zentrale Liste, wenn gültig und neuer, sonst eingebaut. */
+const KATALOG = ZENTRAL ? ZENTRAL.liste : EINGEBAUT;
+const NACH_ID = new Map(KATALOG.map((e) => [e.id, e]));
+/** Woher die geltende Liste kommt (für Selbsttests und «Info»). */
+const KATALOG_QUELLE = Object.freeze({ version: ZENTRAL ? ZENTRAL.version : KATALOG_VERSION, zentral: !!ZENTRAL, eingebaut: KATALOG_VERSION });
+
+/**
+ * Zentrale Liste holen und ablegen (bei der Update-Prüfung der App). holen(url, { maxBytes }) liefert die Bytes über
+ * den Netzzugang der App (nur GitHub, geprüfte Weiterleitungen, Grössenlimit). Abgelegt wird nur eine gültige Liste,
+ * die neuer ist als die eingebaute und als die schon abgelegte. Gilt ab dem nächsten Start. Gibt { neu, version }
+ * zurück oder wirft (die App behandelt das wie eine gescheiterte Update-Prüfung: still, nächstes Mal wieder).
+ */
+async function katalogAktualisieren({ holen, datei = zentralDatei(), schluessel = KATALOG_SCHLUESSEL } = {}) {
+  if (typeof holen !== 'function') throw new Error('Katalog: holen fehlt');
+  const bytes = Buffer.from(await holen(ZENTRAL_URL, { maxBytes: ZENTRAL_MAX_BYTES }));
+  const neu = zentralePruefen(bytes, { schluessel });
+  const abgelegt = zentraleLesen({ datei, schluessel });
+  const bisher = Math.max(KATALOG_VERSION, abgelegt ? abgelegt.version : 0);
+  if (neu.version <= bisher) return { neu: false, version: bisher };
+  binaerAtomarSchreiben(datei, bytes, 0o644);
+  return { neu: true, version: neu.version };
+}
+
+/** Signierte Hülle bauen (nur für den Workflow «Katalog» und für Tests – der private Schlüssel liegt nie in einer App). */
+function katalogSignieren(inhalt, privaterSchluessel) {
+  const daten = Buffer.from(JSON.stringify(inhalt), 'utf8');
+  const sig = crypto.sign(null, Buffer.concat([ZENTRAL_PRAEFIX, daten]), crypto.createPrivateKey(privaterSchluessel));
+  return Buffer.from(JSON.stringify({ format: 'sphere-katalog-signiert', daten: daten.toString('base64'), signatur: sig.toString('base64') }) + '\n', 'utf8');
+}
+
+module.exports = {
+  KATALOG,
+  KATALOG_VERSION,
+  KATALOG_QUELLE,
+  EINGEBAUT,
+  ZENTRAL_URL,
+  katalogEintrag,
+  eintragFuerSchema,
+  katalogPruefen,
+  katalogExport,
+  zentralePruefen,
+  zentraleLesen,
+  zentralDatei,
+  katalogAktualisieren,
+  katalogSignieren,
+  ID_RE,
+  DOWNLOAD_RE,
+};
+

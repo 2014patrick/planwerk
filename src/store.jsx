@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { applyDelta } from './util.js';
+import { darstellungAnwenden } from '../vendor/sphere-core/design/darstellung.mjs';
 
 const api = window.planwerk;
 const Ctx = createContext(null);
@@ -72,6 +73,8 @@ export function AppProvider({ children }) {
     (async () => {
       const i = await refreshInfo();
       document.documentElement.dataset.theme = i.ui.theme || 'dark';
+      // Personalisierung (Akzent, Dichte; die Grösse setzt der Hauptprozess als Zoom) – auch gesperrt
+      darstellungAnwenden(document.documentElement, i.ui.darstellung);
       if (i.locked) return;
       const list = await api.workspaces();
       setWorkspaces(list);
@@ -125,6 +128,7 @@ export function AppProvider({ children }) {
     const next = await api.setUi(patch);
     setUiState(next);
     if (patch.theme) document.documentElement.dataset.theme = patch.theme;
+    if (patch.darstellung) darstellungAnwenden(document.documentElement, next.darstellung);
   }, []);
 
   const view = views[activeWs] || null;

@@ -29,7 +29,7 @@ const HINT_PARTS = 'Kopie des gemeinsamen Kerns von Sphere Interactive (Teile: <
 export const PARTS = ['update', 'vault', 'auth', 'design', 'suite', 'app-leiste'];
 const CODE_FILE = /^(package\.json|[a-z-]+\.cjs|index\.d\.c?ts)$/;
 const UI_FILE = /^(package\.json|[a-z-]+\.(js|css)|[a-z-]+\.d\.ts)$/;
-const DESIGN_FILES = ['package.json', 'sphere.css', 'tokens.cjs', 'tokens.css', 'tokens.d.cts', 'tokens.d.ts'];
+const DESIGN_FILES = ['package.json', 'sphere.css', 'tokens.cjs', 'tokens.css', 'tokens.d.cts', 'tokens.d.ts', 'darstellung.mjs', 'darstellung.d.ts'];
 
 /** Teile prüfen und ordnen (Liste oder «a,b»); «update» kommt immer dazu. */
 export function normalizeParts(parts) {
