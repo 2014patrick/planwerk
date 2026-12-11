@@ -455,6 +455,9 @@ function SecurityTab() {
         <h3><FolderOpen size={17} />Speicherort</h3>
         <div className="code-box"><span className="mono">{info.dataDir}</span><button className="btn sm" onClick={() => api.backup.openFolder()}><FolderOpen size={14} />Öffnen</button></div>
         <div className="hint">{info.portableData ? 'Portabler Modus: Daten liegen neben der .exe.' : 'Tipp: Für einen komplett portablen Betrieb (z. B. USB-Stick) einen Ordner «Planwerk-Daten» neben die .exe legen.'}</div>
+        {info.datenUmzug && (
+          <div className="hint" style={{ marginTop: 8 }}><AlertTriangle size={13} /> Die Daten konnten noch nicht in den neuen Ordner im Benutzerordner übernommen werden ({info.datenUmzug.meldung}). Planwerk arbeitet weiter am bisherigen Ort und versucht es beim nächsten Start nochmals – es geht nichts verloren.</div>
+        )}
       </div>
       <div className="panel">
         <h3><KeyRound size={17} />Verschlüsselte Sicherung</h3>
@@ -487,6 +490,17 @@ function SecurityTab() {
 // --------------------------------------------------------------- Updates ----
 function UpdatesTab() {
   const { api, info, updateState: u, setUi, ui } = useApp();
+  if (info && info.variant === 'store') {
+    return (
+      <>
+        <h2>Updates</h2>
+        <div className="status-big on">
+          <div className="sb-icon"><Download size={22} /></div>
+          <div className="sb-text"><b>Planwerk {info.version} <span className="hint" style={{ fontWeight: 400 }}>· Microsoft Store</span></b><span>Updates kommen über den Microsoft Store.</span></div>
+        </div>
+      </>
+    );
+  }
   if (!info || !u) return null;
   const text = {
     idle: 'Noch nicht geprüft', checking: 'Suche nach Updates…', uptodate: 'Planwerk ist aktuell.',
@@ -494,7 +508,7 @@ function UpdatesTab() {
     ready: `Version ${u.version} ist geprüft und bereit – wird beim Beenden oder nächsten Start installiert.`, installing: 'Wird installiert…',
     manual: `Version ${u.version} verfügbar – bitte manuell herunterladen.`, error: `Fehler: ${u.error}`,
   }[u.status];
-  const variantText = { portable: 'Portable Version (.exe)', installed: 'Installierte Version', dev: 'Entwicklungsversion' }[info.variant] || '';
+  const variantText = { portable: 'Portable Version (.exe)', installed: 'Installierte Version', store: 'Microsoft Store', dev: 'Entwicklungsversion' }[info.variant] || '';
   return (
     <>
       <h2>Updates</h2>
@@ -577,7 +591,8 @@ function AboutTab() {
 function GeneralTab() {
   const { api, info, ui, setUi, toast, refreshInfo } = useApp();
   const images = ui.images || { autoCompress: true, maxPx: 2560 };
-  const canAutostart = info && info.variant !== 'dev' && info.platform === 'win32';
+  const canAutostart = info && info.variant !== 'dev' && info.variant !== 'store' && info.platform === 'win32';
+  const imStore = info && info.variant === 'store';
   const system = async (patch) => {
     try { await api.setSystem(patch); await refreshInfo(); } catch (e) { toast(e.message, 'error'); }
   };
@@ -587,7 +602,7 @@ function GeneralTab() {
       <div className="panel">
         <h3><Power size={17} />Start</h3>
         <div className="setting-row">
-          <div className="sr-text"><b>Mit Windows starten</b><span>{canAutostart ? 'Planwerk startet bei der Anmeldung automatisch – praktisch als Host fürs Team.' : 'Nur für die installierte oder portable Version unter Windows.'}</span></div>
+          <div className="sr-text"><b>Mit Windows starten</b><span>{canAutostart ? 'Planwerk startet bei der Anmeldung automatisch – praktisch als Host fürs Team.' : imStore ? 'In der Store-Version unter Windows-Einstellungen → Apps → Autostart einschalten.' : 'Nur für die installierte oder portable Version unter Windows.'}</span></div>
           <Switch checked={!!ui.autostart} disabled={!canAutostart} onChange={(v) => system({ autostart: v })} />
         </div>
         <div className="setting-row">

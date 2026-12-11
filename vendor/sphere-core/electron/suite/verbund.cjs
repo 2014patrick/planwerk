@@ -6,7 +6,17 @@
 const os = require('node:os');
 const fs = require('./fs.cjs');
 const { KATALOG, katalogEintrag, DOWNLOAD_RE } = require('./katalog.cjs');
-const { appsOrdner: standardAppsOrdner, fensterOrdner: standardFensterOrdner, pfadModul, lokalerPfadPruefen, istGewoehnlicheDatei } = require('./pfade.cjs');
+const {
+  appsOrdner: standardAppsOrdner,
+  fensterOrdner: standardFensterOrdner,
+  alterAppsOrdner,
+  alterFensterOrdner,
+  aliasPfad,
+  pfadModul,
+  pfadSchluessel,
+  lokalerPfadPruefen,
+  istGewoehnlicheDatei,
+} = require('./pfade.cjs');
 const { appFinden, appsFinden, kandidatPruefen } = require('./finden.cjs');
 const { registrierungSchreiben } = require('./registrierung.cjs');
 const { deinstallationsEintraege } = require('./registry.cjs');
@@ -36,7 +46,12 @@ const KANAELE = Object.freeze({
   installieren: 'sphere-verbund:installieren',
   senden: 'sphere-verbund:senden',
 });
-const ARTEN = ['installer', 'portable', 'ordner'];
+const ARTEN = ['installer', 'portable', 'ordner', 'store'];
+/** Store-Seite einer App (Microsoft Store, Produkt-ID aus dem Katalog) */
+const STORE_ID_RE = /^9[A-Z0-9]{11}$/;
+const storeSeite = (id) => `ms-windows-store://pdp/?ProductId=${id}`;
+/** Store-Seite eines Katalog-Eintrags (gültige Produkt-ID) oder null. */
+const storeZiel = (e) => (e && typeof e.store === 'string' && STORE_ID_RE.test(e.store) ? storeSeite(e.store) : null);
 
 const nein = (grund, meldung, extra = {}) => Object.freeze({ ok: false, grund, meldung, ...extra });
 
@@ -48,6 +63,8 @@ const nein = (grund, meldung, extra = {}) => Object.freeze({ ok: false, grund, m
  */
 function eigeneInstallation(d, { execPath = process.execPath, uninstaller = null, plattform = process.platform, existiert = require('./fs.cjs').existsSync } = {}) {
   const m = pfadModul(plattform);
+  // Store-Paket (detectMode: kind 'store'): Programm = Ausführungs-Alias, setzt createVerbund (braucht die App-ID)
+  if (d && d.kind === 'store') return Object.freeze({ art: 'store', exe: null, grund: null });
   if (!d || !ARTEN.includes(d.mode)) return Object.freeze({ art: null, exe: null, grund: 'keine gepackte Version' });
   if (d.mode === 'portable') {
     const dir = m.dirname(execPath);
@@ -91,8 +108,9 @@ function electronBestaetigung({ dialog, fenster = () => null }) {
  * @param {object} o
  *   app          eigene Katalog-ID (z. B. 'zenit')
  *   version      eigene Version ('1.5.0')
- *   exe          eigene Programmdatei (portabel: PORTABLE_EXECUTABLE_FILE, sonst process.execPath)
- *   art          'installer' | 'portable' | 'ordner' | null (Entwicklung) – z. B. aus detectMode() des Update-Kerns
+ *   exe          eigene Programmdatei (portabel: PORTABLE_EXECUTABLE_FILE, sonst process.execPath; Store: leer lassen →
+ *                Ausführungs-Alias %LOCALAPPDATA%\Microsoft\WindowsApps\sphere-<id>.exe)
+ *   art          'installer' | 'portable' | 'ordner' | 'store' | null (Entwicklung) – aus eigeneInstallation(detectMode())
  *   datenOrdner  eigener Datenordner (bestätigte Orte: sphere-verbund.json)
  *   aktionen     Link-Aktionen, die diese App wirklich umsetzt (Standard: alle aus dem Schema)
  *   bestaetigen  async ({ app, name, exe, version, art }) => boolean – einmalige Rückfrage (electronBestaetigung)
@@ -103,7 +121,8 @@ function electronBestaetigung({ dialog, fenster = () => null }) {
  *   fensterwechsel true, wenn diese Version fensterUebernehmen() beim Start und in «second-instance» aufruft
  *   bildschirm     electron.screen (Lage der Übergabe prüfen – ohne bleibt die eigene Lage)
  *   gruppeGeschlossen (fenster) – das vordere Fenster wurde geschlossen: wie «X» (Standard fenster.close())
- *   Tests: plattform, env, home, appsOrdner, fensterOrdner, deinstallation, istErhoeht, spawn, jetzt, prozessLebt,
+ *   Tests: plattform, env, home, appsOrdner, alteAppsOrdner, fensterOrdner, alteFensterOrdner, deinstallation, istErhoeht,
+ *          spawn, jetzt, prozessLebt,
  *          warteMs (Quittung, Standard 20 s), intervallMs
  */
 function createVerbund(o = {}) {
@@ -113,9 +132,16 @@ function createVerbund(o = {}) {
   const env = o.env || process.env;
   const home = o.home || os.homedir();
   const ordner = o.appsOrdner || standardAppsOrdner({ env, plattform, home });
+  const liste_ = (x) => (Array.isArray(x) ? x : [x]).filter((y) => typeof y === 'string' && y);
+  const ohneDoppelte = (l) => l.filter((x, i) => l.findIndex((y) => pfadSchluessel(y, plattform) === pfadSchluessel(x, plattform)) === i);
+  // bisherige Orte (Kern ≤ 1.2): lesen, und ausser im Store-Paket mitschreiben (dort landete es nur privat im Paket)
+  const alteOrdner = ohneDoppelte(liste_(o.alteAppsOrdner !== undefined ? o.alteAppsOrdner : alterAppsOrdner({ env, plattform, home }))).filter(
+    (x) => pfadSchluessel(x, plattform) !== pfadSchluessel(ordner, plattform),
+  );
   const eigeneVersion = typeof o.version === 'string' ? o.version : null;
-  const eigeneExe = typeof o.exe === 'string' ? o.exe : null;
   const eigeneArt = ARTEN.includes(o.art) ? o.art : null;
+  const imStore = eigeneArt === 'store';
+  const eigeneExe = typeof o.exe === 'string' ? o.exe : imStore ? aliasPfad(eigene.id, { env, plattform, home }) : null;
   const bekannte = aktionenVon(eigene.id);
   const aktionen = Array.isArray(o.aktionen) ? o.aktionen.filter((a) => bekannte.includes(a)) : bekannte;
   const bestaetigen = typeof o.bestaetigen === 'function' ? o.bestaetigen : async () => false;
@@ -127,6 +153,21 @@ function createVerbund(o = {}) {
   const log = typeof o.log === 'function' ? o.log : () => {};
   const freigaben = new Freigaben({ datei: o.datenOrdner ? pfadModul(plattform).join(o.datenOrdner, FREIGABEN_DATEI) : null, plattform });
   const fensterOrdner = o.fensterOrdner || standardFensterOrdner({ env, plattform, home });
+  const fensterOrdnerAlle = ohneDoppelte([fensterOrdner, ...liste_(o.alteFensterOrdner !== undefined ? o.alteFensterOrdner : alterFensterOrdner({ env, plattform, home }))]);
+  /** fn(ordner) für jeden Fenster-Ordner (neu, alt); Fehler einzeln übergangen. nurNeu: im Store-Paket nur der neue. */
+  const fensterUeberAlle = (fn, { schreiben = false } = {}) => {
+    const l = schreiben && imStore ? [fensterOrdner] : fensterOrdnerAlle;
+    let ok = false;
+    for (const f of l) {
+      try {
+        fn(f);
+        ok = true;
+      } catch (err) {
+        if (f === fensterOrdner) throw err;
+      }
+    }
+    return ok;
+  };
   const fensterHolen = typeof o.fenster === 'function' ? o.fenster : null;
   const wechselAktiv = o.fensterwechsel === true && !!fensterHolen;
   const bildschirm = o.bildschirm || null;
@@ -145,7 +186,7 @@ function createVerbund(o = {}) {
   let listenCache = null;
   let erhoehtErgebnis = null; // true/false, erst nach erfolgreicher Prüfung
   const zuletztGestartet = new Map();
-  const findenOptionen = () => ({ appsOrdner: ordner, deinstallation: deinstallationGecacht, plattform, env, home });
+  const findenOptionen = () => ({ appsOrdner: ordner, alteAppsOrdner: alteOrdner, deinstallation: deinstallationGecacht, plattform, env, home });
 
   /** Eine App suchen (Ergebnis von finden.cjs). */
   const finden = (id) => appFinden(id, findenOptionen());
@@ -238,7 +279,7 @@ function createVerbund(o = {}) {
     deckt = null;
     if (!d) return;
     try {
-      geschlossenMelden({ ordner: fensterOrdner, nonce: d.nonce, plattform });
+      fensterUeberAlle((f) => geschlossenMelden({ ordner: f, nonce: d.nonce, plattform }), { schreiben: true });
     } catch (err) {
       log('Verbund: geschlossenes Fenster nicht gemeldet', err && err.message);
     }
@@ -286,25 +327,37 @@ function createVerbund(o = {}) {
 
   /** Auf die Quittung der Ziel-App warten, dann das eigene Fenster verstecken. Ohne Quittung bleibt es sichtbar. */
   function wechselAbwarten(wx, ziel) {
-    try {
-      alteEntfernen({ ordner: fensterOrdner, plattform });
-    } catch {
-      /* egal */
+    for (const f of fensterOrdnerAlle) {
+      try {
+        alteEntfernen({ ordner: f, plattform });
+      } catch {
+        /* egal */
+      }
     }
     const start = Date.now();
     const pruefen = () => {
-      const q = quittungLesen({ ordner: fensterOrdner, nonce: wx.nonce, plattform });
+      // Quittung am neuen Ort (Kern ≥ 1.3) oder am alten (Ziel-App mit älterem Kern)
+      let q = null;
+      for (const f of fensterOrdnerAlle) {
+        const x = quittungLesen({ ordner: f, nonce: wx.nonce, plattform });
+        if (x) {
+          q = x;
+          break;
+        }
+      }
       if (q && q.app === ziel) {
-        try {
-          fs.rmSync(pfadModul(plattform).join(fensterOrdner, `${wx.nonce}.da`), { force: true });
-        } catch {
-          /* egal */
+        for (const f of fensterOrdnerAlle) {
+          try {
+            fs.rmSync(pfadModul(plattform).join(f, `${wx.nonce}.da`), { force: true });
+          } catch {
+            /* egal */
+          }
         }
         verstecken(wx, q);
         return;
       }
       if (Date.now() - start >= warteMs) {
-        uebergabeEntfernen({ ordner: fensterOrdner, nonce: wx.nonce, plattform });
+        for (const f of fensterOrdnerAlle) uebergabeEntfernen({ ordner: f, nonce: wx.nonce, plattform });
         log('Verbund: keine Quittung – Fenster bleibt sichtbar');
         return;
       }
@@ -331,9 +384,9 @@ function createVerbund(o = {}) {
   /** Versteckt: vorderes Fenster geschlossen → wie «X»; vordere App beendet (Absturz) → wieder zeigen. */
   function beobachten(v) {
     if (verdeckt !== v) return;
-    if (istGeschlossen({ ordner: fensterOrdner, nonce: v.nonce, plattform })) {
+    if (fensterOrdnerAlle.some((f) => istGeschlossen({ ordner: f, nonce: v.nonce, plattform }))) {
       beobachtungBeenden();
-      uebergabeEntfernen({ ordner: fensterOrdner, nonce: v.nonce, plattform });
+      for (const f of fensterOrdnerAlle) uebergabeEntfernen({ ordner: f, nonce: v.nonce, plattform });
       const w = hauptfenster();
       if (w) {
         try {
@@ -346,7 +399,7 @@ function createVerbund(o = {}) {
     }
     if (v.pid && !prozessLebt(v.pid)) {
       beobachtungBeenden();
-      uebergabeEntfernen({ ordner: fensterOrdner, nonce: v.nonce, plattform });
+      for (const f of fensterOrdnerAlle) uebergabeEntfernen({ ordner: f, nonce: v.nonce, plattform });
       const w = hauptfenster();
       if (w) {
         try {
@@ -430,7 +483,7 @@ function createVerbund(o = {}) {
       quittiert = true;
       try {
         if (w.isDestroyed() || !w.isVisible()) return;
-        quittungSchreiben({ ordner: fensterOrdner, nonce: u.nonce, app: eigene.id, plattform });
+        fensterUeberAlle((f) => quittungSchreiben({ ordner: f, nonce: u.nonce, app: eigene.id, plattform }), { schreiben: true });
         deckt = { nonce: u.nonce, von: u.von };
       } catch (err) {
         log('Verbund: Quittung nicht geschrieben', err && err.message);
@@ -501,7 +554,7 @@ function createVerbund(o = {}) {
       }
       listenCache = null;
     }
-    const k = kandidatPruefen(f.exe, e, { plattform }); // unmittelbar vor dem Start nochmals
+    const k = kandidatPruefen(f.exe, e, { plattform, env, home }); // unmittelbar vor dem Start nochmals
     if (!k.ok) return nein('fehler', `${e.name} konnte nicht gestartet werden (${k.grund}).`);
     const wechsel = !eigenesFenster && !argumente.length ? wechselVorbereiten(f) : null;
     try {
@@ -518,11 +571,23 @@ function createVerbund(o = {}) {
   }
 
   /**
-   * «Installieren»: mit Sphere Office (Office-Installer, geprüfte Downloads), wenn es da ist – es öffnet sich mit der App
-   * vorausgewählt (--auswahl=<id>), installiert wird erst nach Klick. Sonst die Download-Seite aus dem Katalog im Browser.
+   * «Installieren»: gibt es die App im Microsoft Store (Produkt-ID im Katalog), öffnet sich ihre Store-Seite – Store-Apps
+   * laufen auch mit Smart App Control. Sonst mit Sphere Office (Office-Installer, geprüfte Downloads), wenn es da ist – es
+   * öffnet sich mit der App vorausgewählt (--auswahl=<id>), installiert wird erst nach Klick. Sonst die Download-Seite aus
+   * dem Katalog im Browser.
    */
   async function installieren(id) {
     const e = katalogEintrag(typeof id === 'string' ? id : '');
+    const store = storeZiel(e);
+    if (store) {
+      if (!oeffneExtern) return nein('fehler', 'Der Microsoft Store kann nicht geöffnet werden.');
+      try {
+        await oeffneExtern(store);
+        return Object.freeze({ ok: true, url: store, ueber: 'store' });
+      } catch {
+        return nein('fehler', 'Der Microsoft Store konnte nicht geöffnet werden.');
+      }
+    }
     if (!e || !e.download || !DOWNLOAD_RE.test(e.download)) return nein('kein-download', 'Für diese App gibt es (noch) keine Download-Seite.');
     if (eigene.id !== 'sphere-office' && e.id !== 'sphere-office') {
       const so = await finden('sphere-office');
@@ -588,12 +653,15 @@ function createVerbund(o = {}) {
     return starten(e.id, { argumente: ['--', p.pfad] });
   }
 
-  /** Eigene Registrierung schreiben (bei jedem Start; nur gepackte Versionen). */
+  /**
+   * Eigene Registrierung schreiben (bei jedem Start; nur gepackte Versionen). Am neuen Ort, ausser im Store-Paket auch am
+   * alten (Apps mit Kern ≤ 1.2 lesen nur dort). Ergebnis = das vom neuen Ort.
+   */
   function anmelden({ symbol = null } = {}) {
     if (!eigeneExe || !eigeneArt || !eigeneVersion) return Object.freeze({ geschrieben: false, grund: 'keine gepackte Version' });
-    try {
-      return registrierungSchreiben({
-        ordner,
+    const schreiben = (ziel) =>
+      registrierungSchreiben({
+        ordner: ziel,
         app: eigene.id,
         version: eigeneVersion,
         exe: eigeneExe,
@@ -603,10 +671,23 @@ function createVerbund(o = {}) {
         fenster: wechselAktiv ? FENSTER_VERSION : null,
         plattform,
       });
+    let ergebnis;
+    try {
+      ergebnis = schreiben(ordner);
     } catch (err) {
       log('Verbund: Anmeldung fehlgeschlagen', err && err.message);
       return Object.freeze({ geschrieben: false, grund: err && err.message });
     }
+    if (!imStore) {
+      for (const alt of alteOrdner) {
+        try {
+          schreiben(alt);
+        } catch (err) {
+          log('Verbund: Anmeldung am alten Ort fehlgeschlagen', err && err.message);
+        }
+      }
+    }
+    return ergebnis;
   }
 
   /** Link-Protokoll registrieren (Electron-app übergeben). */
@@ -654,6 +735,8 @@ function createVerbund(o = {}) {
   return Object.freeze({
     app: eigene.id,
     appsOrdner: ordner,
+    alteAppsOrdner: Object.freeze([...alteOrdner]),
+    imStore,
     freigaben,
     finden,
     alleFinden,
@@ -674,4 +757,4 @@ function createVerbund(o = {}) {
   });
 }
 
-module.exports = { createVerbund, electronBestaetigung, eigeneInstallation, KANAELE, FREIGABEN_DATEI };
+module.exports = { createVerbund, electronBestaetigung, eigeneInstallation, KANAELE, FREIGABEN_DATEI, storeSeite, storeZiel, STORE_ID_RE };

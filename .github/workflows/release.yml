@@ -351,6 +351,66 @@ jobs:
           Write-Host "Echtes Update $alt → $env:V (portabel): in Ordnung"
           exit 0
 
+      # Microsoft Store (ab 1.5.0, sphere-core docs/store.md): unsignierte AppX x64 + ARM64 (Microsoft signiert bei der
+      # Einreichung). Test: mit Test-Zertifikat installieren, Selbsttest über den Alias, wieder entfernen.
+      - name: Store-Paket bauen (AppX x64 + ARM64, unsigniert)
+        id: store
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: npx electron-builder --win appx --x64 --arm64 --publish never
+
+      - name: Store-Paket testen (selbst signiert installieren, Selbsttest über den Alias, entfernen)
+        if: ${{ !cancelled() && steps.store.outcome == 'success' }}
+        shell: pwsh
+        timeout-minutes: 8
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($f in 'Planwerk-Store-x64.appx', 'Planwerk-Store-arm64.appx') {
+            $i = Get-Item "release\$f"
+            if ($i.Length -lt 50MB) { throw "$f fehlt oder ist zu klein" }
+            Write-Host "$f $([math]::Round($i.Length / 1MB, 1)) MB"
+          }
+          $pub = 'CN=99284301-38C6-45B5-9F9A-A3E4F61ED54B'
+          $cert = New-SelfSignedCertificate -Type Custom -Subject $pub -KeyUsage DigitalSignature -FriendlyName 'Sphere Store-Test' -CertStoreLocation 'Cert:\CurrentUser\My' -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3', '2.5.29.19={text}')
+          $plain = [guid]::NewGuid().ToString('N')
+          $pw = ConvertTo-SecureString -String $plain -Force -AsPlainText
+          Export-PfxCertificate -Cert $cert -FilePath "$env:RUNNER_TEMP\store-test.pfx" -Password $pw | Out-Null
+          Export-Certificate -Cert $cert -FilePath "$env:RUNNER_TEMP\store-test.cer" | Out-Null
+          Import-Certificate -FilePath "$env:RUNNER_TEMP\store-test.cer" -CertStoreLocation 'Cert:\LocalMachine\TrustedPeople' | Out-Null
+          $signtool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin' -Recurse -Filter signtool.exe | Where-Object { $_.FullName -match '\\x64\\' } | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $signtool) { throw 'signtool fehlt' }
+          $test = "$env:RUNNER_TEMP\planwerk-store-test.appx"
+          Copy-Item 'release\Planwerk-Store-x64.appx' $test
+          & $signtool.FullName sign /fd SHA256 /f "$env:RUNNER_TEMP\store-test.pfx" /p $plain $test
+          if ($LASTEXITCODE -ne 0) { throw 'Test-Signatur fehlgeschlagen' }
+          Add-AppxPackage -Path $test
+          $pkg = Get-AppxPackage -Name 'SphereInteractive.Planwerk'
+          if (-not $pkg) { throw 'Store-Paket nicht installiert' }
+          Write-Host "Installiert: $($pkg.PackageFullName)"
+          $manifest = Get-AppxPackageManifest $pkg
+          if ($manifest.Package.Identity.Version -ne "$env:V.0") { throw "Version im Paket: $($manifest.Package.Identity.Version)" }
+          $alias = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\sphere-planwerk.exe'
+          for ($i = 0; $i -lt 20 -and -not (Test-Path $alias); $i++) { Start-Sleep -Seconds 1 }
+          if (-not (Test-Path $alias)) { throw 'Alias sphere-planwerk.exe fehlt' }
+          $out = "$env:RUNNER_TEMP\selbsttest-store.json"
+          Start-Process -FilePath $alias -ArgumentList '--selftest', "`"$out`"" | Out-Null
+          for ($i = 0; $i -lt 120 -and -not (Test-Path $out); $i++) { Start-Sleep -Seconds 1 }
+          Start-Sleep -Seconds 2
+          if (-not (Test-Path $out)) { throw 'Kein Selbsttest-Ergebnis vom Store-Paket' }
+          Get-Content $out
+          $st = Get-Content $out -Raw | ConvertFrom-Json
+          if (-not $st.ok) { throw 'Selbsttest des Store-Pakets fehlgeschlagen' }
+          if ($st.variant -ne 'store' -or $st.kind -ne 'store') { throw "Variante: $($st.variant) / $($st.kind)" }
+          if (-not $st.checks.update.store) { throw 'Store-Paket darf keine eigenen Updates haben' }
+          if ($st.checks.verbund.art -ne 'store') { throw "Verbund-Art: $($st.checks.verbund.art)" }
+          if ($st.checks.datenordner.ordner -ne (Join-Path $env:USERPROFILE '.sphere-interactive\Planwerk')) { throw "Datenordner: $($st.checks.datenordner.ordner)" }
+          Get-Process | Where-Object { $_.Path -like '*WindowsApps*Planwerk*' } | Stop-Process -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 2
+          Remove-AppxPackage -Package $pkg.PackageFullName
+          Start-Sleep -Seconds 2
+          if (Get-AppxPackage -Name 'SphereInteractive.Planwerk') { throw 'Store-Paket nicht entfernt' }
+          if (Test-Path $alias) { throw 'Alias nach dem Entfernen noch da' }
+          Remove-Item "$env:RUNNER_TEMP\store-test.pfx", "$env:RUNNER_TEMP\store-test.cer" -Force
+
       - name: Prüfsummen
         id: hash
         shell: pwsh
@@ -369,7 +429,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ENTWURF: ${{ steps.hash.outputs.entwurf }}
         run: |
-          gh release create $env:ENTWURF "release/Planwerk-$env:V-portable.exe" "release/Planwerk-Setup-$env:V.exe" `
+          gh release create $env:ENTWURF "release/Planwerk-$env:V-portable.exe" "release/Planwerk-Setup-$env:V.exe" release/Planwerk-Store-x64.appx release/Planwerk-Store-arm64.appx `
             --draft --prerelease --title "Zwischenablage $env:ENTWURF (nicht verwenden)" `
             --notes "Wird nach dem Signieren automatisch geloescht." `
             --target $env:GITHUB_SHA --repo $env:GITHUB_REPOSITORY
@@ -447,6 +507,26 @@ jobs:
       - name: Veröffentlichtes Release prüfen (hier)
         if: needs.pruefen.outputs.uebergang == 'true'
         run: node scripts/check-published.js "$GITHUB_REPOSITORY"
+
+      # Store-Pakete (für die Einreichung im Microsoft Store) nur ins Release dieses Code-Repos, nie nach planwerk-releases.
+      - name: Store-Pakete ins Release hier
+        env:
+          ENTWURF: ${{ needs.windows.outputs.entwurf }}
+        run: |
+          set -euo pipefail
+          REL=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq "[.[] | select(.draft and .tag_name == \"$ENTWURF\") | .id] | first // empty")
+          for a in x64 arm64; do
+            NAME="Planwerk-Store-$a.appx"
+            ID=$(gh api "repos/$GITHUB_REPOSITORY/releases/$REL/assets?per_page=100" --jq ".[] | select(.name == \"$NAME\") | .id")
+            [ -n "$ID" ] || { echo "::error::$NAME fehlt im Entwurf"; exit 1; }
+            gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/$ID" > "release/$NAME"
+            [ "$(stat -c %s "release/$NAME")" -gt 50000000 ] || { echo "::error::$NAME zu klein"; exit 1; }
+          done
+          if ! gh release view "v$V" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release create "v$V" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Planwerk $V (Store-Pakete)" --notes "Pakete für die Einreichung im Microsoft Store." --draft
+          fi
+          gh release upload "v$V" release/Planwerk-Store-x64.appx release/Planwerk-Store-arm64.appx --clobber --repo "$GITHUB_REPOSITORY"
+          if gh api "repos/$NEU_REPO/releases/tags/v$V" --jq '.assets[].name' 2>/dev/null | grep -q Store; then echo "::error::Store-Paket in $NEU_REPO"; exit 1; fi
 
   uebergang:
     name: Übergang – Release aus planwerk-releases hierher übernehmen

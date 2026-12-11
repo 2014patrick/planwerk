@@ -64,8 +64,9 @@ const UNINSTALLER = 'Uninstall Planwerk.exe';
 // portablen Hülle läuft. Ein geerbtes PORTABLE_EXECUTABLE_FILE (eine andere portable App hat Planwerk gestartet)
 // zählt nicht – sonst hielte sich die installierte Version für portabel mit dem Pfad der anderen App.
 const MODE = upd.detectMode({ isPackaged: app.isPackaged, uninstaller: UNINSTALLER });
-const VARIANT = MODE.mode === 'portable' ? 'portable' : MODE.mode === 'installer' ? 'installed' : 'dev';
-const EXE_PATH = VARIANT === 'dev' ? null : MODE.target;
+// Microsoft Store (MSIX, docs/store.md im Kern): eigene Variante – Updates nur über den Store, kein eigener Autostart.
+const VARIANT = MODE.kind === 'store' ? 'store' : MODE.mode === 'portable' ? 'portable' : MODE.mode === 'installer' ? 'installed' : 'dev';
+const EXE_PATH = VARIANT === 'dev' || VARIANT === 'store' ? null : MODE.target;
 const PORTABLE_FILE = VARIANT === 'portable' ? MODE.target : null;
 const PORTABLE_DIR = PORTABLE_FILE ? path.dirname(PORTABLE_FILE) : null;
 const ARGS = process.argv.slice(1);
@@ -92,6 +93,16 @@ app.setPath('userData', UPDATE_TEST
   ? fs.mkdtempSync(path.join(os.tmpdir(), 'planwerk-update-test-'))
   : VERBUND_TEST ? VERBUND_TEST.dir : path.join(app.getPath('appData'), 'Planwerk'));
 const APPDATA_DATA_DIR = path.join(app.getPath('userData'), 'data');
+// Ab 1.5.0 liegen die Daten im Benutzerordner %USERPROFILE%\.sphere-interactive\Planwerk\data – gleich für die
+// installierte und die Store-Version, beim Deinstallieren der Store-Version nicht weg (dort wäre %APPDATA% privat).
+// Beim ersten Start einmal aus %APPDATA%\Planwerk\data übernommen: kopiert, jede Datei geprüft, Original bleibt.
+// Klappt das nicht, arbeitet Planwerk diese Sitzung am bisherigen Ort weiter (DATEN_UMZUG.fehler → Hinweis).
+let DATEN_UMZUG = { status: 'test', neu: false };
+const STANDARD_DATA_DIR = (() => {
+  if (SELFTEST !== null || UPDATE_TEST || VERBUND_TEST) return APPDATA_DATA_DIR;
+  DATEN_UMZUG = vb.datenOrdnerBereitstellenSync({ name: 'Planwerk', von: app.getPath('userData'), eintraege: ['data'] });
+  return DATEN_UMZUG.neu ? path.join(DATEN_UMZUG.ordner, 'data') : APPDATA_DATA_DIR;
+})();
 const APP_STATE_FILE = path.join(app.getPath('userData'), 'app-state.json');
 const readAppState = () => { try { return JSON.parse(fs.readFileSync(APP_STATE_FILE, 'utf8')); } catch { return {}; } };
 const writeAppState = (s) => { try { fs.mkdirSync(path.dirname(APP_STATE_FILE), { recursive: true }); fs.writeFileSync(APP_STATE_FILE, JSON.stringify(s, null, 2)); } catch { /* egal */ } };
@@ -102,22 +113,22 @@ const hasData = (dir) => fs.existsSync(path.join(dir, 'core.sbx')) || fs.existsS
  * Portabel mit Ordner «Planwerk-Daten» neben der .exe: dort, pro PC und
  * Windows-Konto ein eigener Unterordner (sicher für Synology Drive/OneDrive).
  * Installiert: der zuletzt benutzte Datenordner (z. B. von der portablen
- * Version), sonst %APPDATA%\Planwerk\data.
+ * Version), sonst der Standard-Ordner (STANDARD_DATA_DIR).
  */
 const DATA_DIR = (() => {
   if (SELFTEST !== null) return path.join(os.tmpdir(), `planwerk-selbsttest-${process.pid}`);
   if (UPDATE_TEST || VERBUND_TEST) return path.join(app.getPath('userData'), 'data');
   const state = readAppState();
   const base = PORTABLE_DIR && path.join(PORTABLE_DIR, 'Planwerk-Daten');
-  let dir = APPDATA_DATA_DIR;
+  let dir = STANDARD_DATA_DIR;
   if (base && fs.existsSync(base)) {
     const device = `${os.hostname()}-${os.userInfo().username}`.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 80);
     dir = path.join(base, device);
     try {
       // Bisherige Daten aus %APPDATA% einmalig übernehmen (Original bleibt als Sicherung).
-      if (!hasData(dir) && hasData(APPDATA_DATA_DIR)) fs.cpSync(APPDATA_DATA_DIR, dir, { recursive: true, errorOnExist: false });
+      if (!hasData(dir) && hasData(STANDARD_DATA_DIR)) fs.cpSync(STANDARD_DATA_DIR, dir, { recursive: true, errorOnExist: false });
     } catch { /* dann eben frisch beginnen */ }
-  } else if (VARIANT === 'installed' && state.dataDir && !hasData(APPDATA_DATA_DIR) && hasData(state.dataDir)) {
+  } else if ((VARIANT === 'installed' || VARIANT === 'store') && state.dataDir && !hasData(STANDARD_DATA_DIR) && hasData(state.dataDir)) {
     dir = state.dataDir;
   }
   if (state.dataDir !== dir || state.variant !== VARIANT) writeAppState({ ...state, dataDir: dir, variant: VARIANT, exe: EXE_PATH });
@@ -696,6 +707,7 @@ function appInfo() {
     portable: VARIANT === 'portable',
     exePath: EXE_PATH,
     dataDir: DATA_DIR,
+    datenUmzug: DATEN_UMZUG.fehler ? { code: DATEN_UMZUG.fehler.code, meldung: DATEN_UMZUG.fehler.message, ordner: DATEN_UMZUG.ordner } : null,
     portableData: !!(PORTABLE_DIR && DATA_DIR.startsWith(PORTABLE_DIR)),
     keyProtected: keyInfo ? keyInfo.protected : false,
     platform: process.platform,
@@ -1299,6 +1311,13 @@ function createUpdater(core) {
 }
 
 async function initUpdater() {
+  if (VARIANT === 'store') {
+    // Store-Version: Updates nur über den Microsoft Store – kein Updater, nur die zentrale App-Liste holen.
+    updater = null;
+    setTimeout(katalogHolen, 10000);
+    setInterval(katalogHolen, config.UPDATE_INTERVAL_MS);
+    return;
+  }
   // Ein Problem mit Updates darf Planwerk nie am Starten hindern – dann gibt es eben nur Hinweise.
   try {
     updateCore = createUpdateCore();
@@ -1419,7 +1438,8 @@ function relaunchSelf() {
 
 // ------------------------------------------------------- System-Funktionen --
 function applyAutostart() {
-  if (VARIANT === 'dev' || !EXE_PATH || process.platform !== 'win32') return;
+  // Store-Version: Autostart nur über die Autostart-Aufgabe im Paket (Windows-Einstellungen → Apps → Autostart).
+  if (VARIANT === 'dev' || VARIANT === 'store' || !EXE_PATH || process.platform !== 'win32') return;
   try {
     app.setLoginItemSettings({ openAtLogin: !!localState.ui.autostart, path: EXE_PATH, args: ['--autostart'] });
   } catch { /* nicht verfügbar */ }
@@ -1570,6 +1590,14 @@ async function runSelftest(outFile) {
     if (still) throw new Error('Markierung noch vorhanden');
     return { removed, portable: !!PORTABLE_FILE };
   });
+  await check('datenordner', () => {
+    // Ab 1.5.0: Standard-Datenordner im Benutzerordner (nie in AppData – im Store-Paket wäre er privat und beim
+    // Deinstallieren weg). Der Selbsttest selbst arbeitet mit einem Temp-Ordner und zieht nichts um.
+    const ordner = vb.appDatenOrdner('Planwerk');
+    const appData = app.getPath('appData');
+    if (ordner.toLowerCase().startsWith(appData.toLowerCase())) throw new Error(`Datenordner liegt in AppData: ${ordner}`);
+    return { ordner };
+  });
   await check('darstellung', () => {
     // Personalisierung (Kern Design 1.2.1): Modul im Paket, Werte geprüft, Fensterknöpfe 40 bei 100 %
     if (!darstellungKern || darstellungKern.AKZENTE.length !== 10) throw new Error('darstellung.mjs fehlt');
@@ -1632,6 +1660,7 @@ async function runSelftest(outFile) {
     // Updates laufen über den gemeinsamen Kern (ohne PowerShell). Die portable .exe muss sich bei jedem
     // Start in einen eigenen Ordner entpacken (electron-builder: portable.unpackDirName: true), sonst
     // lehnt der Kern das Einspielen ab.
+    if (VARIANT === 'store') return { skipped: true, variant: VARIANT, store: true }; // Updates über den Store
     if (VARIANT === 'dev' || process.platform !== 'win32') return { skipped: true, variant: VARIANT };
     const c = upd.createUpdateCore({ appId: config.UPDATE_APP_ID, currentVersion: app.getVersion(), mode: VARIANT, target: EXE_PATH });
     if (!c.supported()) throw new Error(`Automatische Updates werden hier nicht unterstützt (${VARIANT})`);
@@ -1647,6 +1676,7 @@ async function runSelftest(outFile) {
     const own = vb.eigeneInstallation(MODE, { uninstaller: UNINSTALLER });
     if (VARIANT === 'installed' && (own.art !== 'installer' || own.exe !== process.execPath)) throw new Error(`Anmeldung als ${own.art}`);
     if (VARIANT === 'portable' && (own.art !== 'portable' || own.exe !== PORTABLE_FILE)) throw new Error(`Anmeldung als ${own.art}`);
+    if (VARIANT === 'store' && own.art !== 'store') throw new Error(`Anmeldung als ${own.art}`);
     const befehl = own.exe && process.platform === 'win32' ? vb.protokollBefehl(own.exe) : null;
     return { art: own.art, exe: own.exe, befehl, verbund: vb.VERBUND_VERSION };
   });

@@ -147,10 +147,13 @@ export interface UpdateCore {
 export declare function createUpdateCore(config: UpdateCoreConfig): UpdateCore;
 
 export interface DetectedMode {
-  /** null = keine automatischen Updates (Entwicklung, entpackter Ordner, portable Hülle ohne eigenen Entpack-Ordner). */
+  /** null = keine automatischen Updates (Entwicklung, entpackter Ordner, portable Hülle ohne eigenen Entpack-Ordner, Store). */
   mode: UpdateMode | null;
-  /** kind 'portable' mit mode null: portable Hülle mit festem Entpack-Ordner (unpackDirName fehlt) – keine Updates. */
-  kind: 'portable' | 'installed' | 'ordner' | 'unpacked' | 'dev';
+  /**
+   * kind 'portable' mit mode null: portable Hülle mit festem Entpack-Ordner (unpackDirName fehlt) – keine Updates.
+   * kind 'store': Paket aus dem Microsoft Store (process.windowsStore) – Updates nur über den Store, nie eigene.
+   */
+  kind: 'portable' | 'installed' | 'ordner' | 'unpacked' | 'dev' | 'store';
   /** portable: die äussere EXE (PORTABLE_EXECUTABLE_FILE) · installer: die installierte EXE · ordner: Programmordner. */
   target: string | null;
   exeName: string | null;
@@ -165,6 +168,8 @@ export interface DetectedMode {
  */
 export declare function detectMode(options: {
   isPackaged: boolean;
+  /** Standard process.windowsStore (Electron: true im Store-Paket). */
+  windowsStore?: boolean;
   execPath?: string;
   env?: Record<string, string | undefined>;
   /** Name des Deinstallers neben der EXE, z. B. 'Uninstall Zenit.exe'. */

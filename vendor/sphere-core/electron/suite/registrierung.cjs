@@ -1,6 +1,7 @@
 'use strict';
 // Anmeldung der Apps im Verbund: eine kleine JSON-Datei pro App unter
-//   %LOCALAPPDATA%\Sphere Interactive\Apps\<id>.json
+//   %USERPROFILE%\.sphere-interactive\Apps\<id>.json   (ab Verbund 1.3; bis 1.2 %LOCALAPPDATA%\Sphere Interactive\Apps)
+// Art «store» (ab 1.3): App aus dem Microsoft Store – «exe» ist ihr Ausführungs-Alias (sphere-<id>.exe), siehe docs/store.md.
 // Jede App schreibt ihre Datei bei jedem Start (nur gepackte Versionen, nur wenn sich etwas geändert hat).
 // Andere Apps lesen sie, um die App zu finden und zu wissen, welche Links sie versteht.
 //
@@ -12,10 +13,10 @@ const fs = require('./fs.cjs');
 const { katalogEintrag } = require('./katalog.cjs');
 const { aktionenVon, LINK_VERSION } = require('./links.cjs');
 const { SLK_VERSION } = require('./verknuepfung.cjs');
-const { lokalerPfadPruefen, pfadModul, gleicherPfad, jsonAtomarSchreiben, kleineJsonDateiLesen } = require('./pfade.cjs');
+const { lokalerPfadPruefen, pfadModul, gleicherPfad, jsonAtomarSchreiben, kleineJsonDateiLesen, aliasName } = require('./pfade.cjs');
 
 const FORMAT = 1;
-const ARTEN = Object.freeze(['installer', 'portable', 'ordner']);
+const ARTEN = Object.freeze(['installer', 'portable', 'ordner', 'store']);
 const MAX_DATEI = 96 * 1024;
 const MAX_SYMBOL = 48 * 1024;
 const VERSION_RE = /^\d{1,4}\.\d{1,4}\.\d{1,4}$/;
@@ -35,6 +36,19 @@ function symbolPruefen(s) {
   return s;
 }
 
+/** Programmname passend zur Art: Store = Alias «sphere-<id>.exe», sonst laut Katalog. */
+const nameOk = (e, art, name) => (art === 'store' ? name.toLowerCase() === aliasName(e.id) : e.exeMuster.test(name));
+
+/** Gibt es den Pfad (ohne Verweisen zu folgen – ein Store-Alias ist ein Verweis)? */
+function vorhanden(p) {
+  try {
+    fs.lstatSync(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Datei der App im Apps-Ordner (nur Katalog-IDs – kein Pfad aus fremden Angaben). */
 function registrierungsDatei(ordner, app, plattform = process.platform) {
   if (!katalogEintrag(app)) throw new Error(`Unbekannte App ${app}`);
@@ -52,12 +66,12 @@ function registrierungPruefen(obj, { app, plattform = process.platform } = {}) {
   const feld = (k) => (Object.prototype.hasOwnProperty.call(obj, k) ? obj[k] : undefined);
   if (feld('format') !== FORMAT) return { ok: false, grund: 'Format unbekannt' };
   if (feld('id') !== app) return { ok: false, grund: 'falsche App' };
+  const art = feld('art');
+  if (!ARTEN.includes(art)) return { ok: false, grund: 'Art ungültig' };
   const exe = feld('exe');
   const p = lokalerPfadPruefen(exe, { plattform, endungen: ['.exe'] });
   if (!p.ok) return { ok: false, grund: `Programmpfad ungültig (${p.grund})` };
-  if (!e.exeMuster.test(pfadModul(plattform).basename(p.pfad))) return { ok: false, grund: 'Programmname passt nicht zur App' };
-  const art = feld('art');
-  if (!ARTEN.includes(art)) return { ok: false, grund: 'Art ungültig' };
+  if (!nameOk(e, art, pfadModul(plattform).basename(p.pfad))) return { ok: false, grund: 'Programmname passt nicht zur App' };
   const version = typeof feld('version') === 'string' && VERSION_RE.test(feld('version')) ? feld('version') : null;
   const links = Number.isInteger(feld('links')) && feld('links') >= 1 && feld('links') <= 99 ? feld('links') : null;
   const bekannte = aktionenVon(app);
@@ -98,6 +112,8 @@ function registrierungLesen({ ordner, app, plattform = process.platform }) {
 /**
  * Schreibt die eigene Registrierung. Regeln:
  * - nur mit gültigem, existierendem Programmpfad, der zum Katalog passt;
+ * - die Store-Version hat Vorrang vor allen anderen (sie läuft auch mit Smart App Control): eine installierte, portable
+ *   oder Ordner-Version überschreibt die Registrierung der Store-Version nicht, solange deren Alias noch existiert;
  * - eine installierte Version hat Vorrang: eine portable/Ordner-Version überschreibt die Registrierung einer
  *   installierten nicht, solange deren Programm noch existiert (sonst wechselt der Eintrag bei jedem Start);
  * - schreibt nur, wenn sich etwas geändert hat (Zeitstempel zählt nicht).
@@ -113,17 +129,19 @@ function registrierungSchreiben({
   symbol = null,
   fenster = null,
   plattform = process.platform,
-  existiert = fs.existsSync,
+  existiert = null,
   jetzt = () => new Date(),
 }) {
+  // ein Store-Alias ist ein Verweis ohne Inhalt: nur nachsehen, ob er da ist (nicht folgen)
+  const da = typeof existiert === 'function' ? existiert : (pfad) => (art === 'store' ? vorhanden(pfad) : fs.existsSync(pfad));
   const e = katalogEintrag(app);
   if (!e) throw new Error(`Unbekannte App ${app}`);
   if (!ARTEN.includes(art)) return { geschrieben: false, grund: 'keine gepackte Version' };
   if (typeof version !== 'string' || !VERSION_RE.test(version)) throw new Error('Version ungültig (1.2.3)');
   const p = lokalerPfadPruefen(exe, { plattform, endungen: ['.exe'] });
   if (!p.ok) throw new Error(`Programmpfad ungültig (${p.grund})`);
-  if (!e.exeMuster.test(pfadModul(plattform).basename(p.pfad))) throw new Error('Programmname passt nicht zum Katalog');
-  if (!existiert(p.pfad)) return { geschrieben: false, grund: 'Programm nicht gefunden' };
+  if (!nameOk(e, art, pfadModul(plattform).basename(p.pfad))) throw new Error('Programmname passt nicht zum Katalog');
+  if (!da(p.pfad)) return { geschrieben: false, grund: 'Programm nicht gefunden' };
   const bekannte = aktionenVon(app);
   const akt = [...new Set(aktionen)];
   for (const a of akt) if (!bekannte.includes(a)) throw new Error(`Aktion ${a} gibt es für ${app} nicht`);
@@ -131,7 +149,11 @@ function registrierungSchreiben({
   if (fenster !== null && !(Number.isInteger(fenster) && fenster >= 1 && fenster <= 9)) throw new Error('Fenster-Version ungültig');
 
   const vorher = registrierungLesen({ ordner, app, plattform });
-  if (vorher.ok && art !== 'installer' && vorher.daten.art === 'installer' && !gleicherPfad(vorher.daten.exe, p.pfad, plattform) && existiert(vorher.daten.exe)) {
+  const vorherDa = (d) => (typeof existiert === 'function' ? existiert(d.exe) : d.art === 'store' ? vorhanden(d.exe) : fs.existsSync(d.exe));
+  if (vorher.ok && art !== 'store' && vorher.daten.art === 'store' && vorherDa(vorher.daten)) {
+    return { geschrieben: false, grund: 'Store-Version hat Vorrang' };
+  }
+  if (vorher.ok && art !== 'installer' && art !== 'store' && vorher.daten.art === 'installer' && !gleicherPfad(vorher.daten.exe, p.pfad, plattform) && vorherDa(vorher.daten)) {
     return { geschrieben: false, grund: 'installierte Version hat Vorrang' };
   }
   const inhalt = {

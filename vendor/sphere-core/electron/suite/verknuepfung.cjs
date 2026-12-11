@@ -14,7 +14,7 @@
 const crypto = require('node:crypto');
 const path = require('node:path');
 const fs = require('./fs.cjs');
-const { binaerAtomarSchreiben, verknuepfungsOrdner } = require('./pfade.cjs');
+const { binaerAtomarSchreiben, verknuepfungsOrdner, alterVerknuepfungsOrdner, istStorePaket } = require('./pfade.cjs');
 
 const MAGIC = Buffer.from('SLNK');
 const VERSION = 1;
@@ -146,10 +146,27 @@ function kanalDatei(ordner, von, an) {
   return path.join(ordner, `${idPruefen(von, 'Absender')}-${idPruefen(an, 'Empfänger')}.slk`);
 }
 
-/** Schreibt den Kanal von → an atomar (tmp + fsync + umbenennen, nur für den Benutzer lesbar). */
-function kanalSchreiben({ ordner = verknuepfungsOrdner(), von, an, schluessel, inhalt }) {
-  const datei = kanalDatei(ordner, von, an);
-  binaerAtomarSchreiben(datei, versiegeln(schluessel, von, an, inhalt));
+/**
+ * Schreibt den Kanal von → an atomar (tmp + fsync + umbenennen, nur für den Benutzer lesbar).
+ * Ohne eigenen Ordner: am gemeinsamen Ort (Verbund 1.3) und – ausser im Store-Paket – auch am alten, damit Apps mit
+ * älterem Kern den Kanal weiter lesen.
+ */
+function kanalSchreiben({ ordner, von, an, schluessel, inhalt }) {
+  const daten = versiegeln(schluessel, von, an, inhalt);
+  if (ordner) {
+    const datei = kanalDatei(ordner, von, an);
+    binaerAtomarSchreiben(datei, daten);
+    return datei;
+  }
+  const datei = kanalDatei(verknuepfungsOrdner(), von, an);
+  binaerAtomarSchreiben(datei, daten);
+  if (!istStorePaket()) {
+    try {
+      binaerAtomarSchreiben(kanalDatei(alterVerknuepfungsOrdner(), von, an), daten);
+    } catch {
+      /* alter Ort nur zur Sicherheit */
+    }
+  }
   return datei;
 }
 
@@ -157,7 +174,15 @@ function kanalSchreiben({ ordner = verknuepfungsOrdner(), von, an, schluessel, i
  * Liest den Kanal von → an. Ergebnis { ok: true, inhalt, geaendert } oder { ok: false, grund, meldung }.
  * grund: 'fehlt' | 'keine-datei' (Symlink/Ordner) | 'zu-gross' | 'format' | 'version' | 'schluessel'
  */
-function kanalLesen({ ordner = verknuepfungsOrdner(), von, an, schluessel, maxBytes = MAX_DATEI }) {
+function kanalLesen({ ordner, von, an, schluessel, maxBytes = MAX_DATEI }) {
+  if (!ordner) {
+    // gemeinsamer Ort zuerst, sonst der alte (Kanal von einer App mit älterem Kern) – der neuere gewinnt
+    const neu = kanalLesen({ ordner: verknuepfungsOrdner(), von, an, schluessel, maxBytes });
+    const alt = kanalLesen({ ordner: alterVerknuepfungsOrdner(), von, an, schluessel, maxBytes });
+    if (neu.ok && alt.ok) return alt.geaendert > neu.geaendert ? alt : neu;
+    if (neu.ok || neu.grund !== 'fehlt') return neu;
+    return alt;
+  }
   const datei = kanalDatei(ordner, von, an);
   let st;
   try {
@@ -175,13 +200,17 @@ function kanalLesen({ ordner = verknuepfungsOrdner(), von, an, schluessel, maxBy
 }
 
 /** Kanal-Datei entfernen (Verknüpfung ausgeschaltet). */
-function kanalEntfernen({ ordner = verknuepfungsOrdner(), von, an }) {
-  try {
-    fs.rmSync(kanalDatei(ordner, von, an), { force: true });
-    return true;
-  } catch {
-    return false;
+function kanalEntfernen({ ordner, von, an }) {
+  const liste = ordner ? [ordner] : [verknuepfungsOrdner(), alterVerknuepfungsOrdner()];
+  let ok = true;
+  for (const o of liste) {
+    try {
+      fs.rmSync(kanalDatei(o, von, an), { force: true });
+    } catch {
+      ok = false;
+    }
   }
+  return ok;
 }
 
 module.exports = {

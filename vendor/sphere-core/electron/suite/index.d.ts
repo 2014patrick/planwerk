@@ -31,6 +31,10 @@ export interface KatalogEintrag {
   readonly dateien: readonly string[];
   readonly geplant: boolean;
   readonly adminrechte: boolean;
+  /** Produkt-ID im Microsoft Store (9…, 12 Zeichen) oder null – nur aus der eingebauten Liste. */
+  readonly store: string | null;
+  /** Ausführungs-Alias der Store-Version: «sphere-<id>.exe» */
+  readonly alias: string;
 }
 
 export declare const KATALOG: readonly KatalogEintrag[];
@@ -183,7 +187,8 @@ export declare function kanalLesen(o: { ordner?: string; von: string; an: string
 export declare function kanalEntfernen(o: { ordner?: string; von: string; an: string }): boolean;
 
 // ------------------------------------------------------------------------- Anmeldung, Erkennen, Starten
-export type InstallArt = 'installer' | 'portable' | 'ordner';
+/** store: App aus dem Microsoft Store (exe = Ausführungs-Alias, Verbund 1.3) */
+export type InstallArt = 'installer' | 'portable' | 'ordner' | 'store';
 export declare const REGISTRIERUNG_FORMAT: number;
 export interface Registrierung {
   readonly id: string;
@@ -236,7 +241,8 @@ export interface Fund {
   readonly exe: string | null;
   readonly version: string | null;
   readonly art: InstallArt | null;
-  readonly quelle: 'registrierung' | 'deinstallation' | 'standardort' | null;
+  /** store: über den Ausführungs-Alias gefunden (Store-Version ohne eigene Registrierung) */
+  readonly quelle: 'registrierung' | 'store' | 'deinstallation' | 'standardort' | null;
   /** liegt genau am Standard-Ort → ohne Rückfrage vertraut */
   readonly standardort: boolean;
   readonly registrierung: Registrierung | null;
@@ -244,6 +250,8 @@ export interface Fund {
 }
 export interface FindenOptionen {
   appsOrdner?: string;
+  /** bisherige Orte der Registrierungen (Kern ≤ 1.2), nach appsOrdner gelesen */
+  alteAppsOrdner?: string | string[];
   deinstallation?: () => Promise<DeinstallationsEintrag[]>;
   plattform?: string;
   env?: Record<string, string | undefined>;
@@ -251,7 +259,11 @@ export interface FindenOptionen {
 }
 export declare function appFinden(id: string, optionen?: FindenOptionen): Promise<Fund>;
 export declare function appsFinden(optionen?: FindenOptionen & { ids?: string[] | null }): Promise<Map<string, Fund>>;
-export declare function kandidatPruefen(exe: string, eintrag: KatalogEintrag, optionen?: { plattform?: string; mitPe?: boolean }): { ok: true; exe: string } | { ok: false; grund: string };
+export declare function kandidatPruefen(
+  exe: string,
+  eintrag: KatalogEintrag,
+  optionen?: { plattform?: string; mitPe?: boolean; env?: Record<string, string | undefined>; home?: string },
+): { ok: true; exe: string } | { ok: false; grund: string };
 
 export declare function startUmgebung(env?: Record<string, string | undefined>): Record<string, string>;
 export declare function istErhoeht(o?: { plattform?: string; env?: Record<string, string | undefined>; ausfuehren?: (datei: string, args: string[], optionen: object) => Promise<{ stdout: string }> }): Promise<boolean>;
@@ -267,9 +279,56 @@ export declare class Freigaben {
 export type PfadErgebnis = { ok: true; pfad: string } | { ok: false; grund: string };
 export declare function windowsPfadPruefen(p: string, o?: { endungen?: readonly string[] | null; ordner?: boolean; maxLaenge?: number }): PfadErgebnis;
 export declare function lokalerPfadPruefen(p: string, o?: { plattform?: string; endungen?: readonly string[] | null; ordner?: boolean; maxLaenge?: number }): PfadErgebnis;
-export declare function appsOrdner(o?: { env?: Record<string, string | undefined>; plattform?: string; home?: string }): string;
-export declare function verknuepfungsOrdner(o?: { env?: Record<string, string | undefined>; plattform?: string; home?: string }): string;
-export declare function fensterOrdner(o?: { env?: Record<string, string | undefined>; plattform?: string; home?: string }): string;
+type OrtOptionen = { env?: Record<string, string | undefined>; plattform?: string; home?: string };
+/** Gemeinsamer Ordner des Verbunds ab 1.3: %USERPROFILE%\.sphere-interactive (ausserhalb von AppData, siehe docs/store.md) */
+export declare function verbundOrdner(o?: OrtOptionen): string;
+export declare function appsOrdner(o?: OrtOptionen): string;
+export declare function verknuepfungsOrdner(o?: OrtOptionen): string;
+export declare function fensterOrdner(o?: OrtOptionen): string;
+/** Orte bis Verbund 1.2 (%LOCALAPPDATA%\Sphere Interactive\…) – weiter gelesen */
+export declare function alterAppsOrdner(o?: OrtOptionen): string;
+export declare function alterVerknuepfungsOrdner(o?: OrtOptionen): string;
+export declare function alterFensterOrdner(o?: OrtOptionen): string;
+/** Eigene Daten ausserhalb von AppData (Verbund 1.4, docs/store.md «Daten») */
+export declare const DATEN_FORMAT: 1;
+export declare const DATEN_MARKE: string;
+export declare class DatenFehler extends Error {
+  code: 'NAME' | 'PFAD' | 'EINTRAG' | 'BELEGT' | 'VERKNUEPFUNG' | 'SPEZIAL' | 'GEAENDERT' | 'PRUEFUNG' | 'UNKLAR' | 'FEHLER';
+}
+/** %USERPROFILE%\.sphere-interactive\<Name> */
+export declare function appDatenOrdner(name: string, o?: OrtOptionen): string;
+export declare function datenUmziehen(o: {
+  von: string;
+  nach: string;
+  eintraege: string[];
+  app?: string;
+  plattform?: string;
+  jetzt?: () => number;
+}): Promise<{ status: 'bereit' | 'vorhanden' | 'neu' | 'umgezogen'; ordner: string; dateien?: number; bytes?: number }>;
+/** Nie werfend: neu=false → am alten Ort weiterarbeiten und fehler anzeigen. */
+export declare function datenOrdnerBereitstellen(o: {
+  name: string;
+  von: string;
+  eintraege: string[];
+  o?: OrtOptionen;
+  jetzt?: () => number;
+}): Promise<{ ordner: string; status: 'bereit' | 'vorhanden' | 'neu' | 'umgezogen' | 'alt'; neu: boolean; dateien?: number; bytes?: number; fehler?: DatenFehler }>;
+/** Synchron (gleiche Regeln) – für Apps, die den Datenordner schon beim Laden brauchen. */
+export declare function datenUmziehenSync(o: Parameters<typeof datenUmziehen>[0]): Awaited<ReturnType<typeof datenUmziehen>>;
+export declare function datenOrdnerBereitstellenSync(o: Parameters<typeof datenOrdnerBereitstellen>[0]): Awaited<ReturnType<typeof datenOrdnerBereitstellen>>;
+/** Läuft die App als Paket aus dem Microsoft Store? (process.windowsStore) */
+export declare function istStorePaket(o?: { windowsStore?: boolean }): boolean;
+/** «sphere-<id>.exe» */
+export declare function aliasName(id: string): string;
+/** %LOCALAPPDATA%\Microsoft\WindowsApps\sphere-<id>.exe */
+export declare function aliasPfad(id: string, o?: OrtOptionen): string;
+/** Ausführungs-Alias einer Store-App prüfen (genauer Ort, Verweis in ein Store-Paket auf das Programm der App). */
+export declare function aliasPruefen(exe: string, eintrag: KatalogEintrag, o?: OrtOptionen): { ok: true; exe: string; ziel: string } | { ok: false; grund: string };
+/** ms-windows-store://pdp/?ProductId=<id> */
+export declare function storeSeite(id: string): string;
+/** Store-Seite eines Katalog-Eintrags (gültige Produkt-ID) oder null – «Installieren» öffnet sie zuerst. */
+export declare function storeZiel(e: KatalogEintrag | null): string | null;
+export declare const STORE_ID_RE: RegExp;
 
 // ------------------------------------------------------------------------------------- Wechsel im gleichen Fenster
 export declare const FENSTER_VERSION: 1;
@@ -309,7 +368,7 @@ export type Ergebnis =
       readonly aktuell?: boolean;
       readonly doppelt?: boolean;
       readonly url?: string;
-      readonly ueber?: 'sphere-office';
+      readonly ueber?: 'sphere-office' | 'store';
       /** Wechsel im gleichen Fenster begonnen (das eigene Fenster versteckt sich nach der Quittung der Ziel-App). */
       readonly gleichesFenster?: boolean;
     }
@@ -334,6 +393,8 @@ export interface VerbundOptionen {
   env?: Record<string, string | undefined>;
   home?: string;
   appsOrdner?: string;
+  /** bisherige Orte (Standard %LOCALAPPDATA%\Sphere Interactive\Apps): gelesen und ausser im Store-Paket mitgeschrieben */
+  alteAppsOrdner?: string | string[];
   deinstallation?: () => Promise<DeinstallationsEintrag[]>;
   istErhoeht?: () => Promise<boolean>;
   spawn?: (...args: any[]) => any;
@@ -347,6 +408,7 @@ export interface VerbundOptionen {
   /** Vorderes Fenster geschlossen: wie «X» in dieser App (Standard fenster.close()). */
   gruppeGeschlossen?: (fenster: FensterLike) => void;
   fensterOrdner?: string;
+  alteFensterOrdner?: string | string[];
   prozessLebt?: (pid: number) => boolean;
   warteMs?: number;
   intervallMs?: number;
@@ -389,6 +451,9 @@ export interface IpcMainLike {
 export interface Verbund {
   readonly app: string;
   readonly appsOrdner: string;
+  readonly alteAppsOrdner: readonly string[];
+  /** diese App läuft als Store-Paket (art 'store') */
+  readonly imStore: boolean;
   readonly freigaben: Freigaben;
   finden(id: string): Promise<Fund>;
   alleFinden(o?: { neu?: boolean }): Promise<Map<string, Fund>>;
@@ -419,6 +484,8 @@ export declare function createVerbund(o: VerbundOptionen): Verbund;
 /** Ergebnis von detectMode() des Update-Kerns (nur die benutzten Felder). */
 export interface ErkannteArt {
   mode: InstallArt | null;
+  /** 'store': Paket aus dem Microsoft Store → art 'store' (exe setzt createVerbund: Ausführungs-Alias) */
+  kind?: string;
   target: string | null;
   dir?: string | null;
   exeName?: string;

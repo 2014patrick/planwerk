@@ -1,5 +1,12 @@
-WICHTIG für alle mit Version 1.0.x: Dort klappt das automatische Einspielen von Updates unter Windows nicht – das Update wird geladen, aber nach dem Neustart ist wieder die alte Version da. Bitte die neue Version einmal von Hand installieren: Planwerk beenden, auf https://github.com/2014patrick/planwerk-releases die Datei «Planwerk-1.4.0-portable.exe» herunterladen, die bisherige Planwerk-.exe damit ersetzen und starten. Deine Daten bleiben erhalten.
+WICHTIG für alle mit Version 1.0.x: Dort klappt das automatische Einspielen von Updates unter Windows nicht – das Update wird geladen, aber nach dem Neustart ist wieder die alte Version da. Bitte die neue Version einmal von Hand installieren: Planwerk beenden, auf https://github.com/2014patrick/planwerk-releases die Datei «Planwerk-1.5.0-portable.exe» herunterladen, die bisherige Planwerk-.exe damit ersetzen und starten. Deine Daten bleiben erhalten.
 Wer Version 1.1.0 oder neuer hat, bekommt dieses Update automatisch.
+
+Planwerk 1.5.0
+
+Microsoft Store
+- Planwerk kommt in den Microsoft Store. Die Store-Version ist von Microsoft signiert und startet auch mit der Windows-Funktion «Intelligente App-Steuerung» (Smart App Control). Updates kommen dort über den Store; «Mit Windows starten» schaltest du in der Store-Version in den Windows-Einstellungen unter Apps → Autostart ein.
+- Deine Daten liegen neu im Benutzerordner unter «.sphere-interactive\Planwerk» – gleich für die Version von GitHub und die Store-Version. Beim ersten Start übernimmt Planwerk sie einmal aus dem bisherigen Ordner (%APPDATA%\Planwerk\data): kopiert, Datei für Datei geprüft, der bisherige Ordner bleibt als Sicherung unverändert. Klappt das einmal nicht, arbeitet Planwerk wie bisher weiter und versucht es beim nächsten Start nochmals.
+- Die portable Version mit dem Ordner «Planwerk-Daten» neben der .exe bleibt, wie sie ist.
 
 Planwerk 1.4.0
 

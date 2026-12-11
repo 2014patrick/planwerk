@@ -5,15 +5,23 @@
 //   TypeScript: import { createVerbund } from '<…>/vendor/sphere-core/electron/suite'  (Typen: index.d.ts)
 // Kopie in einer App nie von Hand ändern.
 
-const VERBUND_VERSION = '1.2.0';
+const VERBUND_VERSION = '1.4.0';
 
 const { KATALOG, KATALOG_VERSION, KATALOG_QUELLE, ZENTRAL_URL, katalogEintrag, eintragFuerSchema, katalogPruefen, katalogExport, zentralePruefen, katalogAktualisieren } = require('./katalog.cjs');
 const {
   windowsPfadPruefen,
   lokalerPfadPruefen,
+  verbundOrdner,
   appsOrdner,
   verknuepfungsOrdner,
   fensterOrdner,
+  alterAppsOrdner,
+  alterVerknuepfungsOrdner,
+  alterFensterOrdner,
+  istStorePaket,
+  aliasName,
+  aliasPfad,
+  aliasPruefen,
   installationsWurzeln,
   standardOrte,
   istStandardOrt,
@@ -52,8 +60,9 @@ const { appFinden, appsFinden, kandidatPruefen } = require('./finden.cjs');
 const { startUmgebung, istErhoeht, programmStarten, Freigaben } = require('./starten.cjs');
 const { linkArgumente, absichtenAusArgv, dateienAusArgv, AbsichtenPuffer, zweiteInstanzVerbinden } = require('./einzelinstanz.cjs');
 const { PROTOKOLL_ARGUMENTE, protokollBefehl, protokollRegistrieren, protokollEntfernen } = require('./protokoll.cjs');
-const { createVerbund, electronBestaetigung, eigeneInstallation, KANAELE, FREIGABEN_DATEI } = require('./verbund.cjs');
+const { createVerbund, electronBestaetigung, eigeneInstallation, KANAELE, FREIGABEN_DATEI, storeSeite, storeZiel, STORE_ID_RE } = require('./verbund.cjs');
 const { FENSTER_VERSION, uebergabeBauen, uebergabePruefen, uebergabeAusArgv, lageSichtbar } = require('./fenster.cjs');
+const { DATEN_FORMAT, DATEN_MARKE, DatenFehler, appDatenOrdner, datenUmziehen, datenOrdnerBereitstellen, datenUmziehenSync, datenOrdnerBereitstellenSync } = require('./daten.cjs');
 
 module.exports = {
   VERBUND_VERSION,
@@ -75,6 +84,23 @@ module.exports = {
   eigeneInstallation,
   KANAELE,
   FREIGABEN_DATEI,
+  // Microsoft Store (Verbund 1.3, docs/store.md)
+  storeSeite,
+  storeZiel,
+  STORE_ID_RE,
+  istStorePaket,
+  aliasName,
+  aliasPfad,
+  aliasPruefen,
+  // Eigene Daten ausserhalb von AppData (Verbund 1.4, docs/store.md «Daten»)
+  DATEN_FORMAT,
+  DATEN_MARKE,
+  DatenFehler,
+  appDatenOrdner,
+  datenUmziehen,
+  datenOrdnerBereitstellen,
+  datenUmziehenSync,
+  datenOrdnerBereitstellenSync,
   // Links (Querverbindungen)
   LINK_VERSION,
   MAX_LINK,
@@ -135,9 +161,13 @@ module.exports = {
   // Pfade
   windowsPfadPruefen,
   lokalerPfadPruefen,
+  verbundOrdner,
   appsOrdner,
   verknuepfungsOrdner,
   fensterOrdner,
+  alterAppsOrdner,
+  alterVerknuepfungsOrdner,
+  alterFensterOrdner,
   installationsWurzeln,
   standardOrte,
   istStandardOrt,

@@ -58,6 +58,27 @@ portable:
   splashImage: build/splash.bmp
   requestExecutionLevel: user
 
+# Microsoft Store (sphere-core docs/store.md): `npm run dist:store` baut unsignierte .appx (x64 + ARM64) – Microsoft
+# signiert sie bei der Einreichung. Manifest aus dem Katalog des Kerns (scripts/store-manifest.mjs planwerk --autostart →
+# build/appx-manifest.xml: Alias sphere-planwerk.exe, planwerk:// mit «-- "%1"», Autostart-Aufgabe aus), Bilder aus
+# build/icon.png (scripts/store-bilder.py → build/appx/). Publisher des Partner-Center-Kontos «Sphere Interactive»;
+# identityName gilt, sobald «Planwerk» reserviert ist.
+appx:
+  artifactName: Planwerk-Store-${arch}.${ext}
+  customManifestPath: appx-manifest.xml
+  identityName: SphereInteractive.Planwerk
+  publisher: CN=99284301-38C6-45B5-9F9A-A3E4F61ED54B
+  publisherDisplayName: Sphere Interactive
+  applicationId: Planwerk
+  displayName: Planwerk
+  backgroundColor: transparent
+  languages:
+    - de-CH
+    - de-DE
+    - en-US
+  minVersion: 10.0.17763.0
+  maxVersionTested: 10.0.26100.0
+
 # Installer (wie bei Orbit und Zenit): pro Benutzer, ohne Administratorrechte,
 # nach %LOCALAPPDATA%\Programs\Planwerk, mit Startmenü- und Desktop-Verknüpfung.
 # Die Deinstallation lässt die Daten stehen.

@@ -90,14 +90,51 @@ function lokalerDatenOrdner({ env = process.env, plattform = process.platform, h
   return path.posix.join(home, '.local', 'share');
 }
 
-/** %LOCALAPPDATA%\Sphere Interactive */
+/** %LOCALAPPDATA%\Sphere Interactive (eigene Ablagen einer App, zentrale App-Liste; bis Verbund 1.2 auch der Verbund) */
 const sphereOrdner = (o = {}) => pfadModul(o.plattform).join(lokalerDatenOrdner(o), 'Sphere Interactive');
-/** %LOCALAPPDATA%\Sphere Interactive\Apps – eine Datei pro App (<id>.json) */
-const appsOrdner = (o = {}) => pfadModul(o.plattform).join(sphereOrdner(o), 'Apps');
-/** %LOCALAPPDATA%\Sphere Interactive\Verknuepfungen – sphere-link-Dateien (wie Planwerk 1.1) */
-const verknuepfungsOrdner = (o = {}) => pfadModul(o.plattform).join(sphereOrdner(o), 'Verknuepfungen');
-/** %LOCALAPPDATA%\Sphere Interactive\Fenster – Quittungen für den Wechsel im gleichen Fenster (fenster.cjs) */
-const fensterOrdner = (o = {}) => pfadModul(o.plattform).join(sphereOrdner(o), 'Fenster');
+
+/** Benutzerordner: %USERPROFILE% (Windows, geprüft) bzw. home – nie ein UNC-Pfad. */
+function benutzerOrdner({ env = process.env, plattform = process.platform, home = os.homedir() } = {}) {
+  if (plattform === 'win32') {
+    const up = env.USERPROFILE;
+    const r = up ? windowsPfadPruefen(up, { ordner: true }) : null;
+    if (r && r.ok) return r.pfad;
+    const h = windowsPfadPruefen(home, { ordner: true });
+    if (h.ok) return h.pfad;
+    // ohne gültigen Benutzerordner: neben %LOCALAPPDATA% (…\AppData\Local → …)
+    return path.win32.dirname(path.win32.dirname(lokalerDatenOrdner({ env, plattform, home })));
+  }
+  return home;
+}
+
+/**
+ * Gemeinsamer Ordner des Verbunds (ab Verbund 1.3): %USERPROFILE%\.sphere-interactive
+ * Nicht mehr unter %LOCALAPPDATA%: Apps aus dem Microsoft Store (MSIX) schreiben NEUE Dateien in AppData in einen
+ * privaten Ordner je Paket – Anmeldungen und Quittungen wären für die anderen Apps unsichtbar. Ausserhalb von AppData
+ * schreiben auch Store-Apps an den echten Ort (docs/store.md).
+ */
+const verbundOrdner = (o = {}) => pfadModul(o.plattform).join(benutzerOrdner(o), '.sphere-interactive');
+/** Anmeldungen der Apps – eine Datei pro App (<id>.json) */
+const appsOrdner = (o = {}) => pfadModul(o.plattform).join(verbundOrdner(o), 'Apps');
+/** sphere-link-Dateien (Kanäle zwischen Apps) */
+const verknuepfungsOrdner = (o = {}) => pfadModul(o.plattform).join(verbundOrdner(o), 'Verknuepfungen');
+/** Quittungen für den Wechsel im gleichen Fenster (fenster.cjs) */
+const fensterOrdner = (o = {}) => pfadModul(o.plattform).join(verbundOrdner(o), 'Fenster');
+
+/** Bisherige Orte (Verbund ≤ 1.2, unter %LOCALAPPDATA%\Sphere Interactive): weiter gelesen und – ausser im Store-Paket –
+ * mitgeschrieben, damit sich Apps mit älterem Kern und neue Apps gegenseitig finden. */
+const alterAppsOrdner = (o = {}) => pfadModul(o.plattform).join(sphereOrdner(o), 'Apps');
+const alterVerknuepfungsOrdner = (o = {}) => pfadModul(o.plattform).join(sphereOrdner(o), 'Verknuepfungen');
+const alterFensterOrdner = (o = {}) => pfadModul(o.plattform).join(sphereOrdner(o), 'Fenster');
+
+/** Läuft diese App als Paket aus dem Microsoft Store (MSIX)? Electron setzt process.windowsStore. */
+const istStorePaket = ({ windowsStore = process.windowsStore } = {}) => windowsStore === true;
+
+/** Name des Ausführungs-Alias einer Store-App (im Paket-Manifest, uap5:AppExecutionAlias): sphere-<id>.exe */
+const aliasName = (id) => `sphere-${id}.exe`;
+
+/** %LOCALAPPDATA%\Microsoft\WindowsApps\sphere-<id>.exe – hier legt Windows den Alias einer installierten Store-App an. */
+const aliasPfad = (id, o = {}) => pfadModul(o.plattform).join(lokalerDatenOrdner(o), 'Microsoft', 'WindowsApps', aliasName(id));
 
 /**
  * Standard-Installationsorte: %LOCALAPPDATA%\Programs (pro Benutzer: electron-builder one-click, Inno, NSIS) und
@@ -193,6 +230,42 @@ function echterPfadGleich(datei, plattform = process.platform) {
   }
 }
 
+/**
+ * Ausführungs-Alias einer Store-App prüfen (statt istWindowsProgramm: der Alias ist ein Verweis ohne Inhalt).
+ * - genau der erwartete Pfad (%LOCALAPPDATA%\Microsoft\WindowsApps\sphere-<id>.exe), nur Text geprüft, bevor die Platte
+ *   berührt wird;
+ * - existiert und ist kein Ordner;
+ * - der Verweis zeigt in ein Paket unter …\WindowsApps\… auf das Programm der App (Programmname laut Katalog).
+ * Ergebnis { ok: true, exe, ziel } oder { ok: false, grund }.
+ */
+function aliasPruefen(exe, eintrag, o = {}) {
+  const plattform = o.plattform || process.platform;
+  const p = lokalerPfadPruefen(exe, { plattform, endungen: ['.exe'] });
+  if (!p.ok) return { ok: false, grund: `Pfad (${p.grund})` };
+  if (!gleicherPfad(p.pfad, aliasPfad(eintrag.id, o), plattform)) return { ok: false, grund: 'kein Alias dieser App' };
+  let st;
+  try {
+    st = fs.lstatSync(p.pfad);
+  } catch {
+    return { ok: false, grund: 'fehlt' };
+  }
+  if (st.isDirectory()) return { ok: false, grund: 'Ordner' };
+  let ziel;
+  try {
+    ziel = fs.readlinkSync(p.pfad);
+  } catch (e) {
+    return { ok: false, grund: `kein Store-Alias (${e.code || e.message})` };
+  }
+  const m = pfadModul(plattform);
+  const z = typeof ziel === 'string' ? ziel.replace(/^\\\\\?\\/, '') : '';
+  const zp = lokalerPfadPruefen(z, { plattform, endungen: ['.exe'] });
+  if (!zp.ok) return { ok: false, grund: `Ziel des Alias (${zp.grund})` };
+  const teile = pfadSchluessel(zp.pfad, plattform).split(plattform === 'win32' ? '\\' : '/');
+  if (!teile.some((t) => t.toLowerCase() === 'windowsapps')) return { ok: false, grund: 'Ziel liegt nicht in einem Store-Paket' };
+  if (!eintrag.exeMuster.test(m.basename(zp.pfad))) return { ok: false, grund: 'Ziel ist nicht das Programm dieser App' };
+  return { ok: true, exe: p.pfad, ziel: zp.pfad };
+}
+
 /** JSON atomar schreiben (erst .tmp, dann umbenennen). */
 function jsonAtomarSchreiben(datei, daten, modus = 0o600) {
   fs.mkdirSync(path.dirname(datei), { recursive: true });
@@ -269,9 +342,18 @@ module.exports = {
   liegtIn,
   lokalerDatenOrdner,
   sphereOrdner,
+  benutzerOrdner,
+  verbundOrdner,
   appsOrdner,
   verknuepfungsOrdner,
   fensterOrdner,
+  alterAppsOrdner,
+  alterVerknuepfungsOrdner,
+  alterFensterOrdner,
+  istStorePaket,
+  aliasName,
+  aliasPfad,
+  aliasPruefen,
   installationsWurzeln,
   standardOrte,
   istStandardOrt,

@@ -1,6 +1,9 @@
 'use strict';
-// Installierte Sphere-Apps finden – aus drei Quellen, in dieser Reihenfolge:
-//   1. Registrierung der App (%LOCALAPPDATA%\Sphere Interactive\Apps\<id>.json)
+// Installierte Sphere-Apps finden – aus diesen Quellen, in dieser Reihenfolge:
+//   0. Store-Version: Ausführungs-Alias %LOCALAPPDATA%\Microsoft\WindowsApps\sphere-<id>.exe (ab Verbund 1.3) – hat
+//      Vorrang, weil sie auch mit Smart App Control läuft (Microsoft signiert sie); vertrauenswürdig wie ein Standard-Ort
+//   1. Registrierung der App (%USERPROFILE%\.sphere-interactive\Apps\<id>.json, danach der alte Ort
+//      %LOCALAPPDATA%\Sphere Interactive\Apps\<id>.json von Apps mit älterem Kern)
 //   2. Uninstall-Eintrag pro Benutzer (HKCU), Anzeigename UND Herausgeber müssen zum Katalog passen
 //   3. Standard-Installationsort (%LOCALAPPDATA%\Programs\<ordner>\<Programm>.exe, %ProgramFiles%\…)
 // Jeder Kandidat wird gleich streng geprüft: gültiger lokaler Pfad (nie UNC), Programmname laut Katalog,
@@ -10,7 +13,7 @@
 
 const { KATALOG, katalogEintrag } = require('./katalog.cjs');
 const { registrierungLesen } = require('./registrierung.cjs');
-const { lokalerPfadPruefen, pfadModul, istStandardOrt, standardOrte, istWindowsProgramm, echterPfadGleich } = require('./pfade.cjs');
+const { lokalerPfadPruefen, pfadModul, istStandardOrt, standardOrte, istWindowsProgramm, echterPfadGleich, aliasPfad, aliasPruefen, aliasName } = require('./pfade.cjs');
 
 const VERSION_RE = /^(\d{1,4})\.(\d{1,4})\.(\d{1,4})(?:\.\d{1,5})?$/;
 
@@ -24,7 +27,12 @@ function versionNormal(v) {
  * Prüft eine mögliche Programmdatei einer Katalog-App. { ok: true, exe } oder { ok: false, grund }.
  * Reihenfolge: zuerst nur Text (Pfad, Name), erst dann die Platte – ein ungültiger Pfad wird nie angefasst.
  */
-function kandidatPruefen(exe, eintrag, { plattform = process.platform, mitPe = true } = {}) {
+function kandidatPruefen(exe, eintrag, { plattform = process.platform, mitPe = true, env = process.env, home } = {}) {
+  // Store-Alias: eigene Prüfung (Verweis ohne Inhalt, genau am Alias-Ort, zeigt in ein Store-Paket)
+  if (typeof exe === 'string' && pfadModul(plattform).basename(exe).toLowerCase() === aliasName(eintrag.id)) {
+    const a = aliasPruefen(exe, eintrag, { plattform, env, home });
+    return a.ok ? { ok: true, exe: a.exe } : { ok: false, grund: `Store-Alias: ${a.grund}` };
+  }
   const p = lokalerPfadPruefen(exe, { plattform, endungen: ['.exe'] });
   if (!p.ok) return { ok: false, grund: `Pfad (${p.grund})` };
   if (!eintrag.exeMuster.test(pfadModul(plattform).basename(p.pfad))) return { ok: false, grund: 'Programmname passt nicht' };
@@ -78,7 +86,7 @@ function kandidatenAusDeinstallation(d, eintrag, plattform = process.platform) {
  *   standardort, registrierung (geprüfte Daten oder null), hinweise[] }
  * deinstallation: async () => Einträge (nur aufgerufen, wenn Registrierung nichts ergibt).
  */
-async function appFinden(id, { appsOrdner, deinstallation = async () => [], plattform = process.platform, env = process.env, home } = {}) {
+async function appFinden(id, { appsOrdner, alteAppsOrdner = [], deinstallation = async () => [], plattform = process.platform, env = process.env, home } = {}) {
   const eintrag = katalogEintrag(id);
   if (!eintrag) throw new Error(`Unbekannte App ${id}`);
   const o = { plattform, env, home };
@@ -91,23 +99,38 @@ async function appFinden(id, { appsOrdner, deinstallation = async () => [], plat
       version,
       art,
       quelle,
-      standardort: istStandardOrt(exe, eintrag, o),
+      standardort: art === 'store' || istStandardOrt(exe, eintrag, o),
       registrierung,
       hinweise: Object.freeze(hinweise),
     });
 
-  // 1. Registrierung
+  // Registrierungen lesen: neuer Ort zuerst, dann der alte (Apps mit Kern ≤ 1.2)
+  const regs = [];
+  const ordnerListe = [appsOrdner, ...(Array.isArray(alteAppsOrdner) ? alteAppsOrdner : [alteAppsOrdner])].filter((x) => typeof x === 'string' && x);
+  for (const ordner of ordnerListe) {
+    const r = registrierungLesen({ ordner, app: id, plattform });
+    if (r.ok) regs.push(r.daten);
+    else if (r.grund !== 'fehlt') hinweise.push(`Registrierung: ${r.grund}`);
+  }
+
+  // 0. Store-Version (Alias) – Vorrang
+  const alias = aliasPruefen(aliasPfad(id, o), eintrag, o);
+  if (alias.ok) {
+    const reg = regs.find((d) => d.art === 'store') || null;
+    return fund(alias.exe, reg ? 'registrierung' : 'store', reg ? reg.version : null, 'store', reg);
+  }
+
+  // 1. Registrierung (eine Store-Registrierung ohne Alias ist veraltet: App deinstalliert)
   let registrierung = null;
-  if (appsOrdner) {
-    const r = registrierungLesen({ ordner: appsOrdner, app: id, plattform });
-    if (r.ok) {
-      registrierung = r.daten;
-      const k = kandidatPruefen(r.daten.exe, eintrag, { plattform });
-      if (k.ok) return fund(k.exe, 'registrierung', r.daten.version, r.daten.art, registrierung);
-      hinweise.push(`Registrierung: ${k.grund}`);
-    } else if (r.grund !== 'fehlt') {
-      hinweise.push(`Registrierung: ${r.grund}`);
+  for (const d of regs) {
+    if (d.art === 'store') {
+      hinweise.push('Registrierung: Store-Version nicht mehr installiert');
+      continue;
     }
+    if (!registrierung) registrierung = d;
+    const k = kandidatPruefen(d.exe, eintrag, { plattform, env, home });
+    if (k.ok) return fund(k.exe, 'registrierung', d.version, d.art, d);
+    hinweise.push(`Registrierung: ${k.grund}`);
   }
 
   // 2. Uninstall-Einträge (HKCU)
@@ -121,7 +144,7 @@ async function appFinden(id, { appsOrdner, deinstallation = async () => [], plat
     if (!anzeigenamePasst(d.anzeigename, eintrag)) continue;
     if (eintrag.herausgeber.length && !eintrag.herausgeber.includes(d.herausgeber)) continue;
     for (const kandidat of kandidatenAusDeinstallation(d, eintrag, plattform)) {
-      const k = kandidatPruefen(kandidat, eintrag, { plattform });
+      const k = kandidatPruefen(kandidat, eintrag, { plattform, env, home });
       if (k.ok) return fund(k.exe, 'deinstallation', versionNormal(d.version), 'installer', registrierung);
     }
     hinweise.push('Uninstall-Eintrag ohne gültiges Programm');
@@ -129,7 +152,7 @@ async function appFinden(id, { appsOrdner, deinstallation = async () => [], plat
 
   // 3. Standard-Orte
   for (const s of standardOrte(eintrag, o)) {
-    const k = kandidatPruefen(s, eintrag, { plattform });
+    const k = kandidatPruefen(s, eintrag, { plattform, env, home });
     if (k.ok) return fund(k.exe, 'standardort', registrierung ? registrierung.version : null, 'installer', registrierung);
   }
 
@@ -147,13 +170,13 @@ async function appFinden(id, { appsOrdner, deinstallation = async () => [], plat
 }
 
 /** Sucht alle Katalog-Apps (Uninstall-Einträge höchstens einmal gelesen). Ergebnis: Map id → Fund. */
-async function appsFinden({ appsOrdner, deinstallation = async () => [], plattform = process.platform, env = process.env, home, ids = null } = {}) {
+async function appsFinden({ appsOrdner, alteAppsOrdner = [], deinstallation = async () => [], plattform = process.platform, env = process.env, home, ids = null } = {}) {
   let cache = null;
   const einmal = () => (cache = cache || Promise.resolve().then(deinstallation).catch(() => []));
   const out = new Map();
   for (const e of KATALOG) {
     if (ids && !ids.includes(e.id)) continue;
-    out.set(e.id, await appFinden(e.id, { appsOrdner, deinstallation: einmal, plattform, env, home }));
+    out.set(e.id, await appFinden(e.id, { appsOrdner, alteAppsOrdner, deinstallation: einmal, plattform, env, home }));
   }
   return out;
 }

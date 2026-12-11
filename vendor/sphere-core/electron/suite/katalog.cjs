@@ -24,6 +24,9 @@
 // ordner:  Standard-Installationsordner unter %LOCALAPPDATA%\Programs bzw. %ProgramFiles% (ohne Rückfrage vertraut).
 //          electron-builder (NSIS one-click, pro Benutzer) nimmt den Paketnamen (z. B. «zenit»), Inno/NSIS eigene Namen.
 // anzeigename/herausgeber: Uninstall-Eintrag (HKCU) – DisplayName (auch «Name 1.2.3») und Publisher müssen passen.
+// store:   Produkt-ID im Microsoft Store (9…, 12 Zeichen) oder null – «Installieren» öffnet dann die Store-Seite. Steht nur in
+//          der eingebauten Liste (die zentrale Liste hat das Feld nicht, damit ältere Apps sie weiter annehmen).
+// alias:   Ausführungs-Alias der Store-Version, immer «sphere-<id>.exe» (abgeleitet, docs/store.md).
 
 const crypto = require('node:crypto');
 const fs = require('./fs.cjs');
@@ -217,6 +220,8 @@ function einfrieren(e) {
     dateien: Object.freeze([...(e.dateien || [])]),
     geplant: !!e.geplant,
     adminrechte: !!e.adminrechte,
+    store: typeof e.store === 'string' ? e.store : null,
+    alias: `sphere-${e.id}.exe`,
   });
 }
 
@@ -275,6 +280,8 @@ function katalogPruefen(liste = KATALOG) {
     if (e.leiste === 'immer' && !e.download) throw new Error(`Katalog: «immer» in der Leiste braucht eine Download-Seite (${e.id})`);
     if (e.adminrechte && e.leiste !== 'nie') throw new Error(`Katalog: Apps mit Adminrechten nie in der Leiste (${e.id})`);
     for (const d of e.dateien) if (!/^\.[a-z0-9]{1,8}$/.test(d)) throw new Error(`Katalog: Dateiendung ungültig (${e.id})`);
+    if (e.store !== null && !/^9[A-Z0-9]{11}$/.test(e.store)) throw new Error(`Katalog: Store-ID ungültig (${e.id})`);
+    if (e.store !== null && e.adminrechte) throw new Error(`Katalog: Apps mit Adminrechten gibt es nicht im Store (${e.id})`);
   }
   return true;
 }
@@ -343,10 +350,15 @@ function eintragAusJson(j) {
   return einfrieren({ ...j, exeMuster: j.exeGenau ? genauMuster(j.exe) : namensMuster(j.exe) });
 }
 
-/** Zentrale Einträge über die eingebaute Liste legen: gleiche ID ersetzt, neue kommen dazu, nichts fällt weg. */
+/**
+ * Zentrale Einträge über die eingebaute Liste legen: gleiche ID ersetzt, neue kommen dazu, nichts fällt weg.
+ * Die Store-ID kommt immer aus der eingebauten Liste (die zentrale hat das Feld nicht).
+ */
 function zusammenfuehren(eingebaut, zentral) {
   const ids = new Set(zentral.map((e) => e.id));
-  return Object.freeze([...zentral, ...eingebaut.filter((e) => !ids.has(e.id))]);
+  const nachId = new Map(eingebaut.map((e) => [e.id, e]));
+  const mitStore = zentral.map((e) => (nachId.has(e.id) && nachId.get(e.id).store && !e.store ? Object.freeze({ ...e, store: nachId.get(e.id).store }) : e));
+  return Object.freeze([...mitStore, ...eingebaut.filter((e) => !ids.has(e.id))]);
 }
 
 const strengBase64 = (t) => typeof t === 'string' && t.length > 0 && t.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(t);

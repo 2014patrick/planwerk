@@ -63,10 +63,13 @@ function inTempRoot(dir, env, tempDir) {
  * Eine portable Hülle ohne eigene Angabe oder mit festem Entpack-Ordner (%TEMP%\<Name>, unpackDirName fehlt) bekommt
  * keine automatischen Updates (kind 'portable', mode null) – ein Ordner in %TEMP% ist nie eine «Ordner-Version».
  */
-function detectMode({ isPackaged, execPath = process.execPath, env = process.env, uninstaller = null, ordner = false, exists = fs.existsSync, tempDir = os.tmpdir() } = {}) {
+function detectMode({ isPackaged, execPath = process.execPath, env = process.env, uninstaller = null, ordner = false, exists = fs.existsSync, tempDir = os.tmpdir(), windowsStore = process.windowsStore } = {}) {
   const exeName = path.basename(execPath);
   if (!isPackaged) return { mode: null, kind: 'dev', target: null, exeName, dir: null };
   const dir = path.dirname(execPath);
+  // Microsoft Store (MSIX): Updates kommen nur über den Store – kein eigener Update-Weg (mode null), das Paket ist
+  // schreibgeschützt. Vor allem anderen: eine geerbte PORTABLE_EXECUTABLE_FILE ändert daran nichts.
+  if (windowsStore === true) return { mode: null, kind: 'store', target: null, exeName, dir };
   const raw = env ? env.PORTABLE_EXECUTABLE_FILE : undefined;
   const portable = typeof raw === 'string' && path.isAbsolute(raw) && /\.exe$/i.test(raw) ? raw : null;
   const launchDir = isNsisLaunchDir(dir);
