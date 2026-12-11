@@ -62,7 +62,7 @@ portable:
 # signiert sie bei der Einreichung. Manifest aus dem Katalog des Kerns (scripts/store-manifest.mjs planwerk --autostart=--autostart →
 # build/appx-manifest.xml: Alias sphere-planwerk.exe, planwerk:// mit «-- "%1"», Autostart-Aufgabe aus), Bilder aus
 # build/icon.png (scripts/store-bilder.py → build/appx/). Publisher des Partner-Center-Kontos «Sphere Interactive»;
-# identityName gilt, sobald «Planwerk» reserviert ist.
+# Name «Planwerk» reserviert (11.12.2026, Store-ID 9PL9J6FLW3ZD); identityName wie im Partner Center.
 appx:
   artifactName: Planwerk-Store-${arch}.${ext}
   customManifestPath: appx-manifest.xml
