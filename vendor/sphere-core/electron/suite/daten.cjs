@@ -213,6 +213,11 @@ async function datenUmziehen({ von, nach, eintraege, app = '', plattform = proce
       await jsonAtomar(path.join(nach, DATEN_MARKE), { format: DATEN_FORMAT, art: 'vorhanden', zeit });
       return { status: 'vorhanden', ordner: nach };
     }
+    if (await lstatOderNull(path.join(von, NOTIZ))) {
+      // Schon einmal umgezogen, aber der neue Ordner ist weg (gelöscht, anderes Benutzerprofil …): die Daten am alten
+      // Ort sind die ALTE Fassung – nie still wieder übernehmen und nie still leer neu beginnen.
+      throw new DatenFehler('UNKLAR', `Die Daten wurden schon einmal nach ${nach} übernommen, der Ordner fehlt aber – bitte prüfen.`);
+    }
     if (altDa.length === 0) {
       await jsonAtomar(path.join(nach, DATEN_MARKE), { format: DATEN_FORMAT, art: 'neu', zeit });
       return { status: 'neu', ordner: nach };
@@ -419,6 +424,9 @@ function datenUmziehenSync({ von, nach, eintraege, app = '', plattform = process
       if (altDa.length > 0) throw new DatenFehler('UNKLAR', `Im neuen Datenordner (${nach}) und am bisherigen Ort liegen Daten – bitte prüfen.`);
       jsonAtomarSync(path.join(nach, DATEN_MARKE), { format: DATEN_FORMAT, art: 'vorhanden', zeit });
       return { status: 'vorhanden', ordner: nach };
+    }
+    if (lstatOderNullSync(path.join(von, NOTIZ))) {
+      throw new DatenFehler('UNKLAR', `Die Daten wurden schon einmal nach ${nach} übernommen, der Ordner fehlt aber – bitte prüfen.`);
     }
     if (altDa.length === 0) {
       jsonAtomarSync(path.join(nach, DATEN_MARKE), { format: DATEN_FORMAT, art: 'neu', zeit });

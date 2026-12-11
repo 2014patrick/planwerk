@@ -2,7 +2,7 @@
   "format": 1,
   "hinweis": "Kopie des gemeinsamen Kerns von Sphere Interactive (Teile: update, vault, design, suite, app-leiste). Nicht von Hand ändern: im Kern ändern, testen und neu kopieren. Prüfen: node vendor/sphere-core/scripts/sync.mjs --check <app-repo>",
   "version": "1.1.0",
-  "commit": "9936d608c60fa38d4d9f1279c9765a805e33a67e",
+  "commit": "695112c571b933b696aaf799e00c51e682261be7",
   "parts": [
     "update",
     "vault",
@@ -58,7 +58,7 @@
     "design/tokens.d.ts": "3f130acea57af9eee7f7c0a99f8fe6499bbc35f760ac26cfc2bfe4b8adcb87e5",
     "design/darstellung.mjs": "ad404a5d6781a0d2f4c27aa305df4039aaba2474ac34a07d65debedd58772d89",
     "design/darstellung.d.ts": "2f9aeacad14f743b019b39c073343c2ed05db932807f24ded47134713376e64d",
-    "electron/suite/daten.cjs": "5c0f176b5e39f256d61a955ce0b2f7dfd7aab39a4632d3b96c662486e2d9cc94",
+    "electron/suite/daten.cjs": "3814e74a4fb31305bb2679c0259ddcf2229b2cd8ea52ebe3792b4529fa350bf6",
     "electron/suite/einzelinstanz.cjs": "96ebb6b6e7c1d192ff8cbd4e4b5ad3a4aeb6f9823826a24b9b5b9da85c18d538",
     "electron/suite/fenster.cjs": "bc28082a2133b5ec4f31b1f9e17ebae5b8765b805d660231a060aa5740038e93",
     "electron/suite/finden.cjs": "4da5c8bc6fab1a4fc9f6a3a276890439021a8c6121272a74e6eeadc4bfd17bb4",

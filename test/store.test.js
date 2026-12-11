@@ -6,7 +6,8 @@ const os = require('node:os');
 const path = require('node:path');
 
 const ROOT = path.join(__dirname, '..');
-const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+// Windows-Checkout mit CRLF: wie unter Linux vergleichen
+const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8').replace(/\r\n/g, '\n');
 
 test('Store-Paket: AppX-Ziel, Manifest aus dem Kern (Alias, planwerk://, Autostart-Aufgabe), Bilder', () => {
   const yml = read('electron-builder.yml');
@@ -16,6 +17,8 @@ test('Store-Paket: AppX-Ziel, Manifest aus dem Kern (Alias, planwerk://, Autosta
   assert.match(m, /Alias="sphere-planwerk\.exe"/);
   assert.match(m, /<uap3:Protocol Name="planwerk" Parameters="-- &quot;%1&quot;">/);
   assert.match(m, /<desktop:StartupTask TaskId="PlanwerkAutostart" Enabled="false" DisplayName="Planwerk" \/>/);
+  // Start über die Autostart-Aufgabe wie über HKCU\…\Run: mit «--autostart» (unauffällig, ab Windows 10 2004)
+  assert.match(m, /Category="windows\.startupTask"[^>]*uap10:Parameters="--autostart">/);
   for (const b of ['StoreLogo.png', 'Square44x44Logo.png', 'Square150x150Logo.png', 'Wide310x150Logo.png']) assert.ok(fs.existsSync(path.join(ROOT, 'build/appx', b)), b);
   assert.match(read('package.json'), /"dist:store": "vite build && electron-builder --win appx --x64 --arm64 --publish never"/);
 });
@@ -47,7 +50,7 @@ test('Datenordner: Standard im Benutzerordner, einmal geprüft aus %APPDATA%\\Pl
   fs.writeFileSync(path.join(ud, 'data', 'core.sbx'), 'kern');
   fs.writeFileSync(path.join(ud, 'data', 'blobs', 'b'), 'blob');
   fs.mkdirSync(path.join(ud, 'GPUCache'));
-  const r = vb.datenOrdnerBereitstellenSync({ name: 'Planwerk', von: ud, eintraege: ['data'], o: { plattform: 'linux', home, env: {} } });
+  const r = vb.datenOrdnerBereitstellenSync({ name: 'Planwerk', von: ud, eintraege: ['data'], o: { plattform: process.platform, home, env: {} } });
   assert.equal(r.status, 'umgezogen');
   assert.equal(fs.readFileSync(path.join(r.ordner, 'data', 'core.sbx'), 'utf8'), 'kern');
   assert.equal(fs.readFileSync(path.join(r.ordner, 'data', 'blobs', 'b'), 'utf8'), 'blob');
