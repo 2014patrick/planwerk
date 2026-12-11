@@ -1125,7 +1125,7 @@ function registerIpc() {
     return true;
   });
   handle('integrations:orbitTimes', () => integrations.orbitTimes);
-  handle('integrations:openFolder', () => { fs.mkdirSync(integrations.dir, { recursive: true }); return shell.openPath(integrations.dir); });
+  handle('integrations:openFolder', () => { fs.mkdirSync(integrations.ordner, { recursive: true }); return shell.openPath(integrations.ordner); });
 
   // ----- Updates
   handle('update:state', () => (updater ? updater.state : null));

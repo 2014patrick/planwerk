@@ -137,12 +137,16 @@ class Integrations {
    * @param {(evt) => void} o.onChange     Status für die Oberfläche
    * @param {string} [o.dir]
    */
-  constructor({ getSettings, saveSettings, getData, onChange = () => {}, dir = linkDir() }) {
+  constructor({ getSettings, saveSettings, getData, onChange = () => {}, dir = null }) {
     this.getSettings = getSettings;
     this.saveSettings = saveSettings;
     this.getData = getData;
     this.onChange = onChange;
+    // dir null (Standard): Kanäle am gemeinsamen Ort (%USERPROFILE%\.sphere-interactive) UND – ausser im Store-Paket – am
+    // bisherigen (%LOCALAPPDATA%\Sphere Interactive) schreiben, beim Lesen gilt der neuere (Kern, Verbund 1.3). So finden
+    // sich Planwerk und Apps mit älterem Kern bzw. ohne Kern (Orbit) weiter. Nur Tests geben einen eigenen Ordner an.
     this.dir = dir;
+    this.ordner = dir || linkDir(); // Anzeige und «Ordner öffnen»
     this.timer = null;
     this.lastWrite = {};
     this.orbitTimes = {};
@@ -155,7 +159,7 @@ class Integrations {
     return { zenit: { enabled: false, onlyMine: false, ...(s.zenit || {}) }, orbit: { enabled: false, ...(s.orbit || {}) }, mail: { enabled: false, ...(s.mail || {}) } };
   }
 
-  file(from, to) { return vb.kanalDatei(this.dir, from, to); }
+  file(from, to) { return vb.kanalDatei(this.ordner, from, to); }
 
   enable(kind, opts = {}) {
     const s = this.settings();
@@ -256,7 +260,7 @@ class Integrations {
   status() {
     const s = this.settings();
     return {
-      dir: this.dir,
+      dir: this.ordner,
       zenit: { enabled: s.zenit.enabled, onlyMine: !!s.zenit.onlyMine, createdAt: s.zenit.createdAt || null, lastWrite: this.lastWrite.zenit || null, reply: this.replies ? this.replies.zenit : null },
       orbit: { enabled: s.orbit.enabled, createdAt: s.orbit.createdAt || null, lastWrite: this.lastWrite.orbit || null, reply: this.replies ? this.replies.orbit : null },
       mail: { enabled: s.mail.enabled },
